@@ -865,9 +865,12 @@ class TestAiHumanCardClarify(unittest.TestCase):
             accepted = ((payload.get("plan") or {}).get("assumptions") or {}).get("accepted_steps") or []
             print(" accepted:", accepted)
             self.assertEqual(session.task.job, "data.refill")
-            self.assertEqual(session.task.status, "clarifying")
-            self.assertIsNotNone(clarify)
-            self.assertNotIn("20180101", json.dumps(accepted, ensure_ascii=False))
+            self.assertEqual(session.task.status, "ready")
+            self.assertIsNone(clarify)
+            self.assertIn(
+                "20180101",
+                json.dumps((payload.get("plan") or {}).get("steps") or [], ensure_ascii=False),
+            )
             self.assertEqual(len(notices), 1)
             self.assertEqual((notices[0].get("payload") or {}).get("stage_id"), "match")
             self.assertEqual(notices[0].get("text"), render_match_notice(trace, chinese=False))

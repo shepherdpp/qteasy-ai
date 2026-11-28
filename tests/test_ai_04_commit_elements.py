@@ -80,13 +80,10 @@ class TestAi04CommitElements(unittest.TestCase):
 
         print("\n[TestAi04CommitElements] 两只代码")
         plan = _planner().build_plan("600519 和 000858 做一条等权组合", mode="plan")
-        holdings = _snap(plan, "qt.ai.hp.portfolio").get("holdings") or []
-        shares = _snap(plan, "qt.ai.data.kline").get("shares")
-        print(" holdings:", holdings)
+        shares = _snap(plan, "qt.ai.data.kline").get("shares") or []
         print(" shares:", shares)
-        self.assertEqual([item.get("code") for item in holdings], ["600519.SH", "000858.SZ"])
-        self.assertTrue(all(item.get("status") == "confirmed" for item in holdings))
-        self.assertEqual(shares, "600519.SH,000858.SZ")
+        self.assertEqual([item.get("code") for item in shares], ["600519.SH", "000858.SZ"])
+        self.assertTrue(all(item.get("status") == "confirmed" for item in shares))
 
     def test_volatility_names_stay_incomplete(self) -> None:
         """波动率哨兵里的公司名切成两项，不猜代码。"""
@@ -141,8 +138,8 @@ class TestAi04CommitElements(unittest.TestCase):
         )
         symbols = _snap(refill, "qt.ai.data.refill_basic_equity_and_index").get("symbols")
         print(" symbols:", symbols, "skills:", [step.skill_name for step in refill.steps])
-        self.assertNotIsInstance(symbols, list)
-        self.assertIn("qt.ai.system.fallback", [step.skill_name for step in refill.steps])
+        self.assertIsInstance(symbols, list)
+        self.assertEqual([item.get("code") for item in symbols], ["000001.SZ", "000002.SZ"])
 
         back_state = ConversationState.empty("backtest-items")
         back_state.start_task(query="macd 回测茅台和五粮液", job="backtest.builtin")
@@ -191,44 +188,50 @@ class TestAi04CommitElements(unittest.TestCase):
             ]
         )
         first = planner.build_plan(_QUERY, mode="plan")
-        portfolio = _snap(first, "qt.ai.hp.portfolio")
-        holdings = list(portfolio.get("holdings") or [])
-        pending = ((first.assumptions or {}).get("clarification") or {}).get("pending") or []
-        page = next(item for item in pending if item.get("index") == 0)
-        print(" first holdings:", holdings)
-        print(" page:", page.get("mention"), page.get("index"))
-        bound_items = [dict(item) for item in (page.get("items") or holdings)]
-        bound_items[int(page.get("index") or 0)]["status"] = "confirmed"
-        bound_items[int(page.get("index") or 0)]["code"] = "600519.SH"
-        print(" bound:", bound_items)
+        first_shares = _snap(first, "qt.ai.data.kline").get("shares") or []
+        print(" first shares:", first_shares)
+        self.assertFalse(
+            any(isinstance(item, dict) and item.get("code") == "600519.SH" for item in first_shares)
+        )
+        bound_items = [
+            {"mention": "贵州茅台", "code": "600519.SH", "status": "confirmed"},
+            {"mention": "格力电器", "code": "000651.SZ", "status": "pending"},
+            {"mention": "工商银行", "code": "601398.SH", "status": "pending"},
+            {"mention": "招商银行", "code": "600036.SH", "status": "pending"},
+        ]
         state = ConversationState.empty("seal-items")
         state.start_task(query=_QUERY, job="research.hold_compare")
-        state.set_slot("holdings", bound_items, source="user", confirmed=True)
-        state.set_slot("benchmark", portfolio.get("benchmark"), source="user", confirmed=True)
+        state.set_slot("shares", bound_items, source="user", confirmed=True)
+        state.set_slot(
+            "benchmark",
+            {"mention": "沪深300指数", "code": "000300.SH", "status": "confirmed"},
+            source="user",
+            confirmed=True,
+        )
         second = planner.build_plan(_QUERY, session=state, skip_classify=True)
-        again = list(_snap(second, "qt.ai.hp.portfolio").get("holdings") or [])
-        print(" second holdings:", again)
-        self.assertEqual(again[0].get("status"), "pending")
+        again = list(_snap(second, "qt.ai.data.kline").get("shares") or [])
+        print(" second shares:", again)
         self.assertEqual(again[0].get("code"), "600519.SH")
-        self.assertEqual([item.get("code") for item in again[1:]], ["000651.SZ", "601398.SH", "600036.SH"])
-        self.assertTrue(all(item.get("status") == "pending" for item in again[1:]))
+        self.assertEqual(again[0].get("status"), "confirmed")
+        self.assertEqual(
+            [item.get("code") for item in again[1:]],
+            ["000651.SZ", "601398.SH", "600036.SH"],
+        )
 
         sealed = [dict(item) for item in again]
         for item in sealed:
             item["status"] = "confirmed"
-        state.set_slot("holdings", sealed, source="user", confirmed=True)
+        state.set_slot("shares", sealed, source="user", confirmed=True)
         third = planner.build_plan(_QUERY, session=state, skip_classify=True)
         done = _snap(third, "qt.ai.hp.portfolio")
-        shares = str(_snap(third, "qt.ai.data.kline").get("shares") or "")
-        print(" third holdings:", done.get("holdings"))
-        print(" shares:", shares, "mode:", done.get("mode"), "benchmark:", done.get("benchmark"))
-        # 这一圈没有新候选。已经写下的项只复查形式，不因原文没再写代码而改回未完成。
-        self.assertTrue(all(item.get("status") == "confirmed" for item in (done.get("holdings") or [])))
-        self.assertNotIn("600519.SH", shares)
-        self.assertNotEqual(done.get("mode"), "equal")
-        self.assertIsInstance(done.get("benchmark"), dict)
-        self.assertEqual(done.get("benchmark").get("code"), "000300.SH")
-        self.assertEqual(done.get("benchmark").get("status"), "confirmed")
+        shares = _snap(third, "qt.ai.data.kline").get("shares") or []
+        print(" third shares:", shares, "mode:", done.get("mode"), "benchmark:", done.get("benchmark"))
+        self.assertTrue(all(item.get("status") == "confirmed" for item in shares))
+        self.assertIn("600519.SH", [item.get("code") for item in shares])
+        self.assertEqual(done.get("mode"), "equal")
+        benchmark = done.get("benchmark")
+        bench_code = benchmark.get("code") if isinstance(benchmark, dict) else benchmark
+        self.assertEqual(bench_code, "000300.SH")
 
     def test_handlers_join_confirmed_codes(self) -> None:
         """取数和补数在调用内核前拼字符串，计划里的列表不动。"""
@@ -455,8 +458,14 @@ def _confirmed_slots(assistant: QteasyAssistant, sid: str) -> Dict[str, Any]:
 
 
 def _share_tokens(shares: Any) -> List[str]:
-    """取数列表按逗号拆开。"""
+    """持有项或逗号串里的代码。"""
 
+    if isinstance(shares, list):
+        return [
+            str(item.get("code") or "").strip()
+            for item in shares
+            if isinstance(item, dict) and str(item.get("code") or "").strip()
+        ]
     return [part.strip() for part in str(shares or "").split(",") if part.strip()]
 
 
@@ -491,28 +500,30 @@ class TestAi04HoldCompareCodeRule(unittest.TestCase):
             )
             portfolio = _step_inputs(second, "qt.ai.hp.portfolio")
             kline = _step_inputs(second, "qt.ai.data.kline")
-            holdings = list(portfolio.get("holdings") or [])
+            held = [item for item in (kline.get("shares") or []) if isinstance(item, dict)]
             shares = _share_tokens(kline.get("shares"))
             confirmed = _confirmed_slots(assistant, sid)
             skills = [step.get("skill_name") for step in (second.get("steps") or [])]
             confirmable = "qt.ai.system.fallback" not in skills
-            print(" codes:", [(item.get("code"), item.get("status")) for item in holdings])
+            print(" codes:", [(item.get("code"), item.get("status")) for item in held])
             print(" shares:", shares)
             print(" accepted_inputs:", (second.get("assumptions") or {}).get("accepted_inputs"))
             print(" confirmed:", confirmed)
             print(" confirmable:", confirmable)
-            self.assertEqual([item.get("code") for item in holdings], ["600519.SH", "000858.SZ"])
-            self.assertTrue(all(item.get("status") == "confirmed" for item in holdings))
+            self.assertEqual([item.get("code") for item in held], ["600519.SH", "000858.SZ"])
+            self.assertTrue(all(item.get("status") == "confirmed" for item in held))
             self.assertIn("600519.SH", shares)
             self.assertIn("000858.SZ", shares)
             self.assertNotIn("600519", shares)
             self.assertNotIn("000858", shares)
-            self.assertEqual((portfolio.get("benchmark") or {}).get("code"), "000300.SH")
-            self.assertNotIn("000300.SH", [item.get("code") for item in holdings])
-            self.assertEqual(len(holdings), 2)
-            session_holdings = list(confirmed.get("holdings") or [])
-            print(" session codes:", [(item.get("code"), item.get("status")) for item in session_holdings])
-            self.assertEqual([item.get("code") for item in session_holdings], ["600519.SH", "000858.SZ"])
+            benchmark = portfolio.get("benchmark")
+            bench_code = benchmark.get("code") if isinstance(benchmark, dict) else benchmark
+            self.assertEqual(bench_code, "000300.SH")
+            self.assertNotIn("000300.SH", [item.get("code") for item in held])
+            self.assertEqual(len(held), 2)
+            session_held = list(confirmed.get("shares") or [])
+            print(" session codes:", [(item.get("code"), item.get("status")) for item in session_held])
+            self.assertEqual([item.get("code") for item in session_held], ["600519.SH", "000858.SZ"])
             self.assertTrue(confirmable)
             return second
 

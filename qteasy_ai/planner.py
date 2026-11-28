@@ -48,10 +48,10 @@ from .slot_decl import (
     finalize_clarification_for_emit,
 )
 from .slot_graph import (
-    FACTOR_IC_SLOT_DECLS,
     ClauseSplit,
     apply_slot_layer,
     contract_digest_lines,
+    is_user_slot_spec,
     date_pending_rows,
     overlay_kept_inputs,
     polish_clarification,
@@ -1426,6 +1426,23 @@ class Planner:
         "Do not use refill, backtest, optimize, codegen, or live skills."
     )
 
+    def _drop_user_slot_inputs(self, skill_name: str, raw: Dict[str, Any]) -> Dict[str, Any]:
+        """组图只留下不属于用户槽的固定输入。用户没说的槽值不在这里预写。"""
+
+        try:
+            schema = dict(self.registry.get_metadata(skill_name).inputs_schema or {})
+        except (KeyError, AttributeError, TypeError):
+            schema = {}
+        kept: Dict[str, Any] = {}
+        for key, value in raw.items():
+            if str(key) in {"mode", "holdings"}:
+                continue
+            spec = schema.get(key)
+            if isinstance(spec, dict) and is_user_slot_spec(spec):
+                continue
+            kept[str(key)] = value
+        return kept
+
     def _compose_open_dag(self, query: str) -> Tuple[Optional[List[ToolStep]], str]:
         """open：合法边短 DAG；非法边或无法解析则澄清。"""
 
@@ -1476,7 +1493,7 @@ class Planner:
             step = self._make_step(
                 step_id=f"step_{idx}",
                 skill_name=name,
-                inputs=dict(inputs),
+                inputs=self._drop_user_slot_inputs(name, inputs),
                 depends_on=[str(item) for item in depends],
             )
             steps.append(step)
@@ -1984,7 +2001,6 @@ class Planner:
                 step_id="step_1",
                 skill_name="qt.ai.research.factor_ic_summary",
                 inputs={},
-                slot_decls=FACTOR_IC_SLOT_DECLS,
             )
         ]
 

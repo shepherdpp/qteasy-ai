@@ -103,10 +103,11 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         self.assertNotIn("supported_skill", slot_lines)
         self.assertNotIn("fast", slot_lines)
         self.assertNotIn("slow", slot_lines)
-        self.assertEqual(plan.steps[0].inputs.get("industry"), "银行业")
-        self.assertEqual(plan.steps[1].inputs.get("lookback_days"), 20)
-        self.assertEqual(plan.steps[1].inputs.get("threshold"), 0.1)
-        self.assertEqual(plan.steps[1].inputs.get("metric"), "drawdown")
+        self.assertEqual(plan.steps[0].skill_name, "qt.ai.system.fallback")
+        missing = str(plan.steps[0].inputs.get("missing_info") or "").split("|")
+        self.assertIn("industry", missing)
+        self.assertIn("threshold", missing)
+        self.assertIn("metric", missing)
 
         bare = "筛股 20d 10% 银行业"
         bad_polish = {
@@ -303,12 +304,8 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
             mode="plan",
         )
         print(" canned skill:", canned.steps[0].skill_name, canned.steps[0].inputs)
-        accepted = (canned.assumptions or {}).get("accepted_steps") or []
-        static = next((row for row in accepted if row.get("skill_name") == "qt.ai.data.static"), {})
-        print(" canned accepted:", static.get("inputs"))
-        self.assertEqual(canned.steps[0].skill_name, "qt.ai.system.fallback")
-        self.assertEqual((static.get("inputs") or {}).get("names"), "industry,stock_name")
-        self.assertNotIn("shares", static.get("inputs") or {})
+        self.assertEqual(canned.steps[0].skill_name, "qt.ai.data.static")
+        self.assertEqual(canned.steps[0].inputs.get("names"), "industry,stock_name")
 
     def test_unresolved_cards_have_no_supported_skill(self) -> None:
         """对不上的话给出恢复卡；非法 open 仍没有待填槽，也没有 supported_skill。"""
@@ -508,16 +505,14 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         print(" dry inputs:", dry.steps[0].inputs)
         print(" dry depends:", [list(step.depends_on) for step in dry.steps])
         self.assertEqual(dry.execution_mode, "dry_run")
-        self.assertEqual(
-            [step.skill_name for step in dry.steps],
-            ["qt.ai.data.history", "qt.ai.hp.returns", "qt.ai.hp.plot"],
-        )
-        self.assertEqual(dry.steps[0].inputs.get("freq"), "d")
-        self.assertNotIn("asset_type", dry.steps[0].inputs)
-        self.assertEqual(dry.steps[0].inputs.get("htype_names"), "close")
-        self.assertEqual(dry.steps[0].inputs.get("start"), "20240101")
-        self.assertEqual(list(dry.steps[1].depends_on), ["step_1"])
-        self.assertEqual(list(dry.steps[2].depends_on), ["step_2"])
+        self.assertEqual(dry.steps[0].skill_name, "qt.ai.system.fallback")
+        self.assertIn("htype_names", str(dry.steps[0].inputs.get("missing_info") or ""))
+        accepted = (dry.assumptions or {}).get("accepted_steps") or []
+        history = next(row.get("inputs") or {} for row in accepted if row.get("skill_name") == "qt.ai.data.history")
+        self.assertEqual(history.get("freq"), "d")
+        self.assertNotIn("asset_type", history)
+        self.assertNotEqual(history.get("htype_names"), "close")
+        self.assertEqual(history.get("start"), "20240101")
         self.assertNotIn("start", _pending_names(dry))
         self.assertNotIn("end", _pending_names(dry))
 

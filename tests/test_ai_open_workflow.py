@@ -373,10 +373,10 @@ class TestAiOpenWorkflow(unittest.TestCase):
         declared = [str(item.get("name") or "") for item in self.catalog.job_slots("research.factor_ic")]
         print(" declared:", declared)
         print(" schema:", sorted(meta.inputs_schema))
-        for name in declared:
-            self.assertIn(name, meta.inputs_schema)
+        self.assertEqual(declared, [])
         for name in ("shares", "start", "end", "factor_htype", "return_htype"):
-            self.assertIn(name, declared)
+            self.assertIn(name, meta.inputs_schema)
+            self.assertTrue(meta.inputs_schema[name].get("required"))
         self.assertIn("method", meta.inputs_schema)
         self.assertIn("min_assets", meta.inputs_schema)
         plan = Planner(self.registry, env_facts={}).build_plan(

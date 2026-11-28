@@ -15,7 +15,14 @@ from __future__ import annotations
 from typing import Any, Callable, Optional
 
 from ..contracts import SkillMetadata, SkillResult, SkillSideEffects, new_run_id
-from ..slot_graph import asset_type_spec, code_spec, dtype_spec, freq_spec, window_bound_spec
+from ..slot_graph import (
+    asset_type_spec,
+    code_spec,
+    dtype_spec,
+    freq_spec,
+    join_code_text,
+    window_bound_spec,
+)
 from .hp_panel import english_message, failed
 from .preview_rows import tabular_preview_rows
 
@@ -50,7 +57,7 @@ def build_data_history_skill(
                 required=True,
                 examples=("open", "high", "low", "close", "volume"),
             ),
-            "shares": code_spec(required=True),
+            "shares": code_spec(required=True, element="code", min_count=1),
             "start": {**window_bound_spec("start"), "default_kind": "kernel_window"},
             "end": {**window_bound_spec("end"), "default_kind": "kernel_window"},
             "freq": freq_spec(),
@@ -78,7 +85,7 @@ def build_data_history_skill(
         **kwargs,
     ) -> dict:
         names = str(htype_names or "").strip()
-        symbol = str(shares or "").strip()
+        symbol = join_code_text(shares).strip()
         start_text = str(start or "").strip()
         end_text = str(end or "").strip()
         inputs_echo = {

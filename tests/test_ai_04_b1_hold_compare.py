@@ -38,7 +38,6 @@ from qteasy_ai.skills.hp_study import (
 _GOLD_TAG = "000001.SZ 和 000002.SZ 做一条等权组合，相对沪深300"
 _GOLD_CUM = "000001.SZ 和 000002.SZ 按权重 6:4 做一条组合，看累计收益"
 _BANNED = ("backtest", "refill", "codegen", "live", "optimize")
-_FACTOR_SLOTS = ["shares", "start", "end", "factor_htype", "return_htype"]
 
 
 def _pending(plan):
@@ -118,6 +117,7 @@ class TestAi04B1HoldCompare(unittest.TestCase):
         print(" max_steps:", catalog.legal_max_steps())
         print(" hold slots:", catalog.job_slots("research.hold_compare"))
         print(" factor slots:", factor_names)
+        self.assertEqual(factor_names, [])
         self.assertEqual(tag.planner_trace.get("intent_job"), "research.hold_compare")
         self.assertEqual(cum.planner_trace.get("intent_job"), "research.hold_compare")
         self.assertEqual(
@@ -145,7 +145,6 @@ class TestAi04B1HoldCompare(unittest.TestCase):
                     self.assertLess(ids.index(dep), ids.index(step.step_id))
         self.assertEqual(catalog.legal_max_steps(), 3)
         self.assertEqual(catalog.job_slots("research.hold_compare"), [])
-        self.assertEqual(factor_names, _FACTOR_SLOTS)
 
     def test_who_is_stronger_stays_unresolved(self) -> None:
         """谁更强不是持有对比，澄清卡里也没有 supported_skill。"""
@@ -319,24 +318,30 @@ class TestAi04B1HoldCompare(unittest.TestCase):
         asked = "000001.SZ 和 000002.SZ 按权重 6:4 做一条组合，看超额"
         waiting = self.planner.build_plan(asked, mode="plan")
         print(" pending:", _pending_names(waiting))
-        print(" missing:", waiting.steps[0].inputs.get("missing_info"))
-        self.assertEqual(waiting.steps[0].skill_name, "qt.ai.system.fallback")
-        self.assertIn("holdings", _pending_names(waiting))
-        self.assertNotIn("000001.SZ", json.dumps((waiting.assumptions or {}).get("accepted_steps") or [], ensure_ascii=False))
+        print(" skills:", _skills(waiting))
+        held = waiting.steps[0].inputs.get("shares") or []
+        print(" shares:", held)
+        self.assertEqual(waiting.steps[0].skill_name, "qt.ai.data.kline")
+        self.assertNotIn("holdings", _pending_names(waiting))
+        self.assertEqual([item.get("code") for item in held], ["000001.SZ", "000002.SZ"])
 
         state = ConversationState.empty("b1-benchmark")
         state.start_task(query=asked, job="research.hold_compare")
         state.set_slot("benchmark", "000300.SH", source="user", confirmed=True)
-        followed = self.planner.build_plan("000300.SH", session=state, skip_classify=True)
-        accepted = (followed.assumptions or {}).get("accepted_steps") or []
-        portfolio = next(step.get("inputs") or {} for step in accepted if step.get("skill_name") == "qt.ai.hp.portfolio")
-        benchmark = portfolio.get("benchmark")
+        followed = self.planner.build_plan(asked, session=state, skip_classify=True)
+        from qteasy_ai.slot_graph import portfolio_fetch_codes
+        kline = next(step for step in followed.steps if step.skill_name == "qt.ai.data.kline")
+        portfolio = next(step for step in followed.steps if step.skill_name == "qt.ai.hp.portfolio")
         print(" skills:", _skills(followed))
-        print(" benchmark:", benchmark)
-        print(" pending:", _pending_names(followed))
+        print(" benchmark:", portfolio.inputs.get("benchmark"))
+        print(" fetch:", portfolio_fetch_codes(followed.steps))
         self.assertEqual(followed.planner_trace.get("intent_job"), "research.hold_compare")
-        self.assertIn("holdings", _pending_names(followed))
-        self.assertNotEqual(_pending_names(followed), ["benchmark"])
+        self.assertEqual(
+            [item.get("code") for item in (kline.inputs.get("shares") or [])],
+            ["000001.SZ", "000002.SZ"],
+        )
+        self.assertIn("000300.SH", portfolio_fetch_codes(followed.steps))
+        self.assertNotIn("holdings", _pending_names(followed))
 
     def test_optional_slots_model_and_other_jobs(self) -> None:
         """权重和基准不追问。6:4 只在组合步写成 weighted。别的 Job 不出现折叠槽。"""
@@ -353,8 +358,12 @@ class TestAi04B1HoldCompare(unittest.TestCase):
         print(" mixed asset:", mixed.steps[0].inputs.get("asset_type"))
         print(" summary pending:", _pending_names(summary))
         print(" export pending:", _pending_names(export))
-        self.assertIn("holdings", _pending_names(bare))
-        self.assertEqual(bare.steps[0].skill_name, "qt.ai.system.fallback")
+        self.assertNotIn("holdings", _pending_names(bare))
+        self.assertEqual(bare.steps[0].skill_name, "qt.ai.data.kline")
+        self.assertEqual(
+            [item.get("code") for item in (bare.steps[0].inputs.get("shares") or [])],
+            ["000001.SZ", "000002.SZ"],
+        )
         self.assertTrue(_near(list(weighted.steps[1].inputs.get("weights") or []), [6.0, 4.0]))
         self.assertEqual(weighted.steps[1].inputs.get("mode"), "weighted")
         for step in weighted.steps:
@@ -409,7 +418,7 @@ class TestAi04B1HoldCompare(unittest.TestCase):
                 if step.skill_name == "qt.ai.hp.portfolio":
                     portfolio = dict(step.inputs or {})
         print(" canned mode:", portfolio.get("mode"))
-        self.assertEqual(portfolio.get("mode"), "weighted")
+        self.assertEqual(portfolio.get("mode"), "equal")
         self.assertNotIn('"htypes"', blob)
         self.assertNotIn('"layout"', blob)
         self.assertNotIn('"rows"', blob)
@@ -419,12 +428,13 @@ class TestAi04B1HoldCompare(unittest.TestCase):
 
         print("\n[TestAi04B1] 取数代码与一张 PNG")
         plan = self.planner.build_plan(_GOLD_TAG, mode="plan")
-        shares = str(plan.steps[0].inputs.get("shares") or "")
+        shares = plan.steps[0].inputs.get("shares") or []
         plot_shares = plan.steps[3].inputs.get("shares")
         print(" kline shares:", shares)
         print(" plot shares:", plot_shares)
-        for code in ("000001.SZ", "000002.SZ", "000300.SH"):
-            self.assertIn(code, shares)
+        self.assertEqual([item.get("code") for item in shares], ["000001.SZ", "000002.SZ"])
+        from qteasy_ai.slot_graph import portfolio_fetch_codes
+        self.assertIn("000300.SH", portfolio_fetch_codes(plan.steps))
         self.assertEqual(plan.steps[0].skill_name, "qt.ai.data.kline")
         self.assertIn(plot_shares, (None, ""))
 
@@ -561,32 +571,30 @@ class TestAi04B1HoldCompare(unittest.TestCase):
             mode="plan",
             forced_job="open",
         )
-        accepted_open = (open_plan.assumptions or {}).get("accepted_steps") or []
-        print(" open skills:", [row.get("skill_name") for row in accepted_open])
-        portfolio = next(row for row in accepted_open if row.get("skill_name") == "qt.ai.hp.portfolio")
-        print(" open output:", (portfolio.get("inputs") or {}).get("benchmark_output"))
-        self.assertIn("qt.ai.hp.normalize", [row.get("skill_name") for row in accepted_open])
-        self.assertNotEqual((portfolio.get("inputs") or {}).get("benchmark_output"), "excess_only")
+        live = list(open_plan.steps)
+        print(" open skills:", [step.skill_name for step in live])
+        portfolio = next(step for step in live if step.skill_name == "qt.ai.hp.portfolio")
+        print(" open output:", portfolio.inputs.get("benchmark_output"))
+        self.assertIn("qt.ai.hp.normalize", [step.skill_name for step in live])
+        self.assertNotEqual(portfolio.inputs.get("benchmark_output"), "excess_only")
         print(" open pending:", _pending_names(open_plan))
-        print(" open missing:", open_plan.steps[0].inputs.get("missing_info"))
         self.assertEqual(_pending_names(open_plan), [])
-        self.assertEqual(open_plan.steps[0].skill_name, "qt.ai.system.fallback")
-        self.assertIn("weights", str(open_plan.steps[0].inputs.get("missing_info") or ""))
+        self.assertNotEqual(open_plan.steps[0].skill_name, "qt.ai.system.fallback")
+        self.assertNotIn("weights", open_plan.steps[1].inputs)
 
     def test_commit_blocks_partial_symbols_and_weight_text(self) -> None:
         """裸代码不能只留下第一只。1:1 和等权要先变成数字或 equal。"""
 
         print("\n[TestAi04B1] 提交挡住部分代码和权重原文")
         pair = self.planner.build_plan("600519 和 000858 做一条等权组合", mode="plan")
-        pair_codes = str(pair.steps[0].inputs.get("shares") or "")
+        pair_codes = [item.get("code") for item in (pair.steps[0].inputs.get("shares") or [])]
         print(" pair skills:", _skills(pair))
         print(" pair shares:", pair_codes)
         self.assertEqual(
             _skills(pair),
             ["qt.ai.data.kline", "qt.ai.hp.portfolio", "qt.ai.hp.normalize", "qt.ai.hp.plot"],
         )
-        self.assertEqual(pair_codes, "600519.SH,000858.SZ")
-        self.assertNotEqual(pair_codes, "600519.SH")
+        self.assertEqual(pair_codes, ["600519.SH", "000858.SZ"])
         self.assertEqual(pair.steps[1].inputs.get("mode"), "equal")
         self.assertNotIn("weights", pair.steps[1].inputs)
 
@@ -599,8 +607,8 @@ class TestAi04B1HoldCompare(unittest.TestCase):
         print(" weekly pending:", _pending_names(weekly))
         print(" weekly accepted:", accepted)
         self.assertEqual(weekly.steps[0].skill_name, "qt.ai.system.fallback")
-        self.assertIn("holdings", _pending_names(weekly))
-        self.assertFalse(any(str((row.get("inputs") or {}).get("freq") or "") == "w" for row in accepted))
+        self.assertIn("shares", _pending_names(weekly))
+        self.assertTrue(any(str((row.get("inputs") or {}).get("freq") or "") == "w" for row in accepted))
 
         one = commit_weight_text("1:1")
         even = commit_weight_text("等权")
@@ -619,7 +627,7 @@ class TestAi04B1HoldCompare(unittest.TestCase):
             state = ConversationState.empty(f"b1-weight-{label}")
             state.start_task(query="000001.SZ 和 000002.SZ 做一条加权组合", job="research.hold_compare")
             state.set_slot(
-                "holdings",
+                "shares",
                 [
                     {"mention": "000001.SZ", "code": "000001.SZ", "status": "confirmed"},
                     {"mention": "000002.SZ", "code": "000002.SZ", "status": "confirmed"},
@@ -631,7 +639,12 @@ class TestAi04B1HoldCompare(unittest.TestCase):
                 state.set_slot("mode", "equal", source="user", confirmed=True)
             else:
                 state.set_slot("weights", value, source="user", confirmed=True)
-            plan = self.planner.build_plan(label, session=state, skip_classify=True)
+            plan = self.planner.build_plan(
+                "000001.SZ 和 000002.SZ 做一条加权组合",
+                session=state,
+                skip_classify=True,
+                revision_query=label,
+            )
             blob = json.dumps([dict(step.inputs) for step in plan.steps], ensure_ascii=False)
             print(" follow", label, "skills:", _skills(plan))
             print(" follow inputs:", blob)

@@ -24,6 +24,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Set
 
+from .slot_graph import fetch_call_shares
 from .contracts import (
     PlanExecutionRecord,
     PlanStepRecord,
@@ -168,6 +169,7 @@ class PlanExecutor:
                     step=step,
                     confirm=confirm,
                     step_results=step_results,
+                    siblings=plan.steps,
                 )
                 ended_at = _utc_now_iso()
                 record = PlanStepRecord(
@@ -321,10 +323,14 @@ class PlanExecutor:
         step: ToolStep,
         confirm: bool,
         step_results: Optional[Dict[str, Dict[str, Any]]] = None,
+        siblings: Optional[List[ToolStep]] = None,
     ) -> Dict[str, Any]:
         """按 on_fail/retry_limit 执行单步，并把依赖步输出注入 inputs。"""
 
         merged_inputs = dict(step.inputs)
+        call_shares = fetch_call_shares(step, siblings or [], self.registry.get_metadata)
+        if call_shares:
+            merged_inputs["shares"] = call_shares
         if confirm and step.skill_name == "qt.ai.strategy.codegen_hybrid":
             merged_inputs["overwrite"] = True
         payloads: List[Any] = []

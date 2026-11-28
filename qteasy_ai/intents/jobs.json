@@ -8,34 +8,7 @@
     {
       "id": "research.factor_ic",
       "summary": "Factor IC summary for a selection pool.",
-      "workflow": "closed",
-      "slots": [
-        {
-          "name": "shares",
-          "label": "Symbols",
-          "hint": "At least two exchange codes, such as 000001.SZ and 000002.SZ."
-        },
-        {
-          "name": "start",
-          "label": "Start date",
-          "hint": "A calendar date, such as 20240101."
-        },
-        {
-          "name": "end",
-          "label": "End date",
-          "hint": "A calendar date, such as 20240331."
-        },
-        {
-          "name": "factor_htype",
-          "label": "Factor column",
-          "hint": "One local history column, such as close."
-        },
-        {
-          "name": "return_htype",
-          "label": "Return column",
-          "hint": "One different local history column, such as volume. This skill does not compute or shift return columns."
-        }
-      ]
+      "workflow": "closed"
     },
     {"id": "research.factor_explore", "summary": "Explore an unnamed factor: design a FactorSpec draft, then optionally nest one closed IC trial.", "workflow": "open"},
     {"id": "research.screen", "summary": "Stock screen: universe plus optional return predicate and projection.", "workflow": "closed"},

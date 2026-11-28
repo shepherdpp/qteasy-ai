@@ -330,12 +330,11 @@ def _recommended_channel(dtype_name: str) -> str:
 def _compose_data_read(planner: "Planner", query: str, flags: Dict[str, Any]) -> List["ToolStep"]:
     """三入口只读取数。字面非 history 的 channel 保持不动；否则跟数据类型候选。
 
-    数据类型的值留给填槽。图上只先写下行情里已经抽到的标的和日期。
+    用户槽留给填槽。组图不预写数据类型、日期或频率。
     """
 
     from ..slot_graph import dtype_tokens, peek_channel
 
-    market = planner._market_inputs(query)
     channel = str(flags.get("channel") or "history").strip().lower() or "history"
     tokens = dtype_tokens(query)
     if channel == "history":
@@ -343,21 +342,11 @@ def _compose_data_read(planner: "Planner", query: str, flags: Dict[str, Any]) ->
         if peeked:
             channel = peeked
     skill_name = _CHANNEL_SKILL.get(channel, "qt.ai.data.history")
-    inputs: Dict[str, Any] = {}
-    if channel == "history" and not tokens:
-        inputs["htype_names"] = "close"
-    if channel != "static":
-        if market.get("start"):
-            inputs["start"] = market["start"]
-        if market.get("end"):
-            inputs["end"] = market["end"]
-        if market.get("freq"):
-            inputs["freq"] = market["freq"]
     return [
         planner._make_step(
             step_id="step_1",
             skill_name=skill_name,
-            inputs=inputs,
+            inputs={},
         )
     ]
 
@@ -384,36 +373,12 @@ def _hold_compare_steps(planner: "Planner", query: str) -> List["ToolStep"]:
             step_id="step_1",
             skill_name="qt.ai.data.kline",
             inputs={},
-            slot_decls={
-                "shares": {"assemble_only": True},
-                "asset_type": {"user_slot": False},
-            },
         ),
         planner._make_step(
             step_id="step_2",
             skill_name="qt.ai.hp.portfolio",
             inputs={},
             depends_on=["step_1"],
-            slot_decls={
-                "holdings": {
-                    "type": "array",
-                    "required": True,
-                    "resolve": "code",
-                    "element": "constituent_code",
-                    "role": "holding",
-                    "min_count": 1,
-                    "cardinality": "many",
-                },
-                "benchmark": {
-                    "type": "object",
-                    "required": False,
-                    "resolve": "code",
-                    "element": "comparison_code",
-                    "role": "benchmark",
-                    "min_count": 0,
-                    "cardinality": "one",
-                },
-            },
         ),
     ]
     if excess and not cumret:
@@ -497,11 +462,6 @@ def _diagnosis_steps(planner: "Planner", query: str, job: str) -> List["ToolStep
         保序子集：取数、摘要、统计、出图。
     """
 
-    market = {
-        key: value
-        for key, value in dict(planner._market_inputs(query) or {}).items()
-        if key != "shares"
-    }
     text = str(query or "")
     lower = text.lower()
     wants_summary = any(item in lower or item in text for item in _SUMMARY_CUES) or _wants_view(text)
@@ -520,15 +480,7 @@ def _diagnosis_steps(planner: "Planner", query: str, job: str) -> List["ToolStep
         planner._make_step(
             step_id="step_1",
             skill_name="qt.ai.data.kline",
-            inputs=market,
-            slot_decls={
-                "shares": {
-                    "element": "code",
-                    "role": "",
-                    "min_count": 1,
-                    "cardinality": "many",
-                },
-            },
+            inputs={},
         )
     ]
     leaves: List[tuple] = []

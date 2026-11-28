@@ -153,7 +153,7 @@ class TestAi04Wire(unittest.TestCase):
             replies=[json.dumps({"steps": steps}), json.dumps(protocol, ensure_ascii=False)]
         )
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(
-            "取 000300.SH 从 20240101 到 20240630 的收盘并算收益",
+            "取 000300.SH 从 20240101 到 20240630 的 close 并算收益",
             mode="plan",
             forced_job="open",
         )
@@ -619,7 +619,7 @@ class TestAi04Wire(unittest.TestCase):
             replies=[json.dumps({"steps": steps}), json.dumps(protocol, ensure_ascii=False)]
         )
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(
-            "取 000300.SH 从 20240101 到 20240630 的收盘，算收益，再出一页图",
+            "取 000300.SH 从 20240101 到 20240630 的 close，算收益，再出一页图",
             mode="plan",
             forced_job="open",
         )

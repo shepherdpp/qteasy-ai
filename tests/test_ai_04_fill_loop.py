@@ -123,7 +123,7 @@ class TestAi04FillLoop(unittest.TestCase):
         """未拒绝的点选就是这一格的值。模型没交这格也不丢掉。"""
 
         print("\n[TestAi04FillLoop] 未拒绝的点选进入质检")
-        sentence = f"{_MARK} 600519 和 000858 做一条等权组合"
+        sentence = f"{_MARK} 600519 和 000858 做一条等权组合，从 20251340 开始"
         fill = json.dumps({"start": "20251340"})
         card = json.dumps({
             "questions": [
@@ -601,10 +601,10 @@ class TestAi04FillLoop(unittest.TestCase):
             self.assertIn("error", kinds)
 
     def test_partial_card_keeps_written_questions(self) -> None:
-        """三个被拒槽里只写了一格，卡片只留这一格。"""
+        """被拒的有多格，出卡只写了一格，卡片只留这一格。协议没写的格不另补。"""
 
         print("\n[TestAi04FillLoop] 没盖住的槽不另开分支")
-        sentence = f"{_MARK} 600519 和 000858 做一条等权组合"
+        sentence = f"{_MARK} 600519 和 000858 做一条组合，从 20251340 开始，权重，基准"
         explanation = "开始日不是真实日期，请给一个八位日期"
         fill = json.dumps({"start": "20251340"})
         card = json.dumps({
@@ -656,18 +656,20 @@ class TestAi04FillLoop(unittest.TestCase):
             self.assertEqual(rows[0].get("prompt"), explanation)
             self.assertNotIn("weights", names)
             self.assertNotIn("holdings", names)
+            self.assertNotIn("benchmark", names)
             self.assertNotIn("start", kept)
             self.assertNotIn("weights", kept)
-            self.assertNotIn("holdings", kept)
+            self.assertNotIn("benchmark", kept)
+            self.assertIn("shares", kept)
             self.assertEqual([step.get("skill_name") for step in steps], ["qt.ai.system.fallback"])
             self.assertNotIn("plan_ready", kinds)
             self.assertIn("clarify", kinds)
 
     def test_history_carries_the_reject_reason(self) -> None:
-        """点选质检不收时，拒因写回这一条。模型交 null 不写成用户未明确给出。"""
+        """点选质检不收时，拒因写回这一条。协议 null 不把没点到的日期写成用户未明确给出。"""
 
         print("\n[TestAi04FillLoop] 质检拒因写回这一条回答")
-        sentence = f"{_MARK} 600519 和 000858 做一条等权组合"
+        sentence = f"{_MARK} 600519 和 000858 做一条等权组合，从 20250230 开始"
         fill = json.dumps({"start": None, "weights": None, "holdings": None})
         card = json.dumps({
             "questions": [
@@ -693,6 +695,8 @@ class TestAi04FillLoop(unittest.TestCase):
             shown = next(item for item in _pending(_plan(first)) if item.get("name") == "start")
             print(" first error:", shown.get("error"))
             self.assertTrue(shown.get("error"))
+            self.assertNotEqual(shown.get("error"), _NOT_GIVEN)
+            self.assertIn("20250230", str(shown.get("error")))
             assistant.apply_provider(FakeLLMProvider(replies=[
                 json.dumps({"start": None, "weights": None, "holdings": None}),
                 card,

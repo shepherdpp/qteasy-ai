@@ -57,11 +57,14 @@ def _names(steps) -> list:
 
 
 def _accepted(plan, skill_name: str) -> dict:
-    """快照里这个技能的输入。"""
+    """澄清前的快照；计划已经可执行时读这一步自己的输入。"""
 
     for row in (plan.assumptions or {}).get("accepted_steps") or []:
         if row.get("skill_name") == skill_name:
             return dict(row.get("inputs") or {})
+    for step in plan.steps:
+        if step.skill_name == skill_name:
+            return dict(step.inputs or {})
     return {}
 
 
@@ -165,14 +168,12 @@ class TestAi04B2Diagnosis(unittest.TestCase):
         print(" ret accepted:", ret_acc, _accepted(ret, "qt.ai.data.kline"))
         self.assertEqual(vol.planner_trace.get("intent_job"), "data.summary")
         self.assertEqual(ret.planner_trace.get("intent_job"), "data.summary")
-        self.assertEqual(vol_names, ["qt.ai.system.fallback"])
-        self.assertEqual(ret_names, ["qt.ai.system.fallback"])
-        self.assertIn("qt.ai.hp.volatility", vol_acc)
-        self.assertNotIn("qt.ai.hp.returns", vol_acc)
-        self.assertIn("qt.ai.hp.returns", ret_acc)
-        self.assertNotIn("qt.ai.hp.volatility", ret_acc)
-        self.assertNotIn("000300.SH", str(_accepted(vol, "qt.ai.data.kline")))
-        self.assertNotIn("000300.SH", str(_accepted(ret, "qt.ai.data.kline")))
+        self.assertIn("qt.ai.hp.volatility", vol_names)
+        self.assertNotIn("qt.ai.hp.returns", vol_names)
+        self.assertIn("qt.ai.hp.returns", ret_names)
+        self.assertNotIn("qt.ai.hp.volatility", ret_names)
+        self.assertIn("000300.SH", str(_accepted(vol, "qt.ai.data.kline")))
+        self.assertIn("000300.SH", str(_accepted(ret, "qt.ai.data.kline")))
 
     def test_window_sixty_and_return_slots(self) -> None:
         """60 日波动写入窗口 60。对数收益和 5 日收益进摘要并写对应槽。"""
@@ -185,13 +186,12 @@ class TestAi04B2Diagnosis(unittest.TestCase):
         print(" window job:", window_plan.planner_trace.get("intent_job"), "window:", _accepted(window_plan, "qt.ai.hp.volatility"))
         print(" log job:", log_plan.planner_trace.get("intent_job"), "method:", _accepted(log_plan, "qt.ai.hp.returns"))
         print(" period job:", period_plan.planner_trace.get("intent_job"), "periods:", _accepted(period_plan, "qt.ai.hp.returns"))
-        self.assertEqual(window_plan.steps[0].skill_name, "qt.ai.system.fallback")
-        self.assertEqual(window_plan.steps[0].inputs.get("reason"), "missing_required_slots")
+        self.assertIn("qt.ai.hp.volatility", _names(window_plan.steps))
         self.assertNotEqual(_accepted(window_plan, "qt.ai.hp.volatility").get("window"), 60)
-        self.assertNotIn("000300.SH", str(_accepted(window_plan, "qt.ai.data.kline")))
-        self.assertEqual(log_plan.steps[0].skill_name, "qt.ai.system.fallback")
+        self.assertIn("000300.SH", str(_accepted(window_plan, "qt.ai.data.kline")))
+        self.assertIn("qt.ai.hp.returns", _names(log_plan.steps))
         self.assertNotEqual(_accepted(log_plan, "qt.ai.hp.returns").get("method"), "log")
-        self.assertEqual(period_plan.steps[0].skill_name, "qt.ai.system.fallback")
+        self.assertIn("qt.ai.hp.returns", _names(period_plan.steps))
         self.assertNotEqual(_accepted(period_plan, "qt.ai.hp.returns").get("periods"), 5)
 
         expected_60 = _hand_vol(closes, 60)
@@ -228,12 +228,11 @@ class TestAi04B2Diagnosis(unittest.TestCase):
         print(" start:", kline.get("start"), "calendar:", start, "kernel:", window)
         print(" end:", kline.get("end"), "calendar:", end)
         print(" reason:", plan.steps[0].inputs.get("reason"))
-        self.assertEqual(plan.steps[0].skill_name, "qt.ai.system.fallback")
-        self.assertEqual(plan.steps[0].inputs.get("reason"), "missing_required_slots")
-        self.assertEqual(kline.get("start"), window["start"])
-        self.assertEqual(kline.get("end"), window["end"])
-        self.assertNotEqual(kline.get("start"), start)
-        self.assertNotIn("000300.SH", str(kline))
+        self.assertIn("qt.ai.hp.volatility", _names(plan.steps))
+        self.assertEqual(kline.get("start"), start)
+        self.assertEqual(kline.get("end"), end)
+        self.assertNotEqual(kline.get("start"), window["start"])
+        self.assertIn("000300.SH", str(kline))
 
         recent = plan_job(build_default_registry(), "000300.SH 近一年波动率", "data.summary")
         recent_kline = _accepted(recent, "qt.ai.data.kline")
@@ -242,24 +241,30 @@ class TestAi04B2Diagnosis(unittest.TestCase):
         print(" reason:", recent.steps[0].inputs.get("reason"))
         self.assertEqual(recent.steps[0].skill_name, "qt.ai.system.fallback")
         self.assertEqual(recent.steps[0].inputs.get("reason"), "missing_required_slots")
-        self.assertEqual(recent_kline.get("start"), window["start"])
-        self.assertEqual(recent_kline.get("end"), window["end"])
-        self.assertNotIn("000300.SH", str(recent_kline))
+        missing = str(recent.steps[0].inputs.get("missing_info") or "")
+        self.assertIn("start", missing.split("|"))
+        self.assertIn("end", missing.split("|"))
+        self.assertNotEqual(recent_kline.get("start"), window["start"])
+        self.assertIn("000300.SH", str(recent_kline))
 
         two = plan_job(build_default_registry(), "000001.SZ 和 000002.SZ 的波动率", "data.summary")
         two_kline = _accepted(two, "qt.ai.data.kline")
         print(" diagnosis shares:", two_kline.get("shares"), "job:", two.planner_trace.get("intent_job"))
         self.assertEqual(two.planner_trace.get("intent_job"), "data.summary")
-        self.assertEqual(two.steps[0].skill_name, "qt.ai.system.fallback")
-        self.assertNotIn("000001.SZ", str(two_kline))
-        self.assertNotIn("000002.SZ", str(two_kline))
+        self.assertIn("qt.ai.hp.volatility", _names(two.steps))
+        self.assertIn("000001.SZ", str(two_kline))
+        self.assertIn("000002.SZ", str(two_kline))
+
+        from qteasy_ai.slot_graph import portfolio_fetch_codes
 
         hold = self.planner.build_plan("000001.SZ 和 000002.SZ 做一条等权组合，相对沪深300", mode="plan")
         hold_codes = str(hold.steps[0].inputs.get("shares") or "")
-        print(" hold shares:", hold_codes, "job:", hold.planner_trace.get("intent_job"))
+        print(" hold shares:", hold_codes, "call:", portfolio_fetch_codes(hold.steps))
         self.assertEqual(hold.planner_trace.get("intent_job"), "research.hold_compare")
-        for code in ("000001.SZ", "000002.SZ", "000300.SH"):
-            self.assertIn(code, hold_codes)
+        self.assertIn("000001.SZ", hold_codes)
+        self.assertIn("000002.SZ", hold_codes)
+        self.assertNotIn("000300.SH", hold_codes)
+        self.assertIn("000300.SH", portfolio_fetch_codes(hold.steps))
 
     def test_four_steps_fan_out_and_slots_stay_empty_in_catalog(self) -> None:
         """四步都挂在取数上。目录槽仍空，因子 IC 槽名不变，投影不带黑名单键。"""
@@ -275,10 +280,8 @@ class TestAi04B2Diagnosis(unittest.TestCase):
         accepted_names = [row.get("skill_name") for row in (plan.assumptions or {}).get("accepted_steps") or []]
         print(" accepted:", accepted_names, _accepted(plan, "qt.ai.data.kline"))
         self.assertEqual(plan.planner_trace.get("intent_job"), "data.summary")
-        self.assertEqual(names, ["qt.ai.system.fallback"])
-        self.assertEqual(plan.steps[0].inputs.get("reason"), "missing_required_slots")
-        self.assertEqual(accepted_names, _FULL)
-        self.assertNotIn("000300.SH", str(_accepted(plan, "qt.ai.data.kline")))
+        self.assertEqual(names, _FULL)
+        self.assertIn("000300.SH", str(_accepted(plan, "qt.ai.data.kline")))
         self.assertNotIn("as_panel", _accepted(plan, "qt.ai.hp.volatility"))
         self.assertIn(_accepted(plan, "qt.ai.hp.plot").get("shares"), (None, ""))
         self.assertEqual(self.planner.intent_engine.catalog.legal_max_steps(), 3)
@@ -291,7 +294,13 @@ class TestAi04B2Diagnosis(unittest.TestCase):
         print(" factor slots:", factor_slots)
         self.assertEqual(summary_slots, [])
         self.assertEqual(export_slots, [])
-        self.assertEqual(factor_slots, ["shares", "start", "end", "factor_htype", "return_htype"])
+        self.assertEqual(factor_slots, [])
+        factor_schema = self.planner.registry.get_metadata(
+            "qt.ai.research.factor_ic_summary"
+        ).inputs_schema
+        for name in ("shares", "start", "end", "factor_htype", "return_htype"):
+            self.assertIn(name, factor_schema)
+            self.assertTrue(factor_schema[name].get("required"))
         recipe = _diagnosis_steps(self.planner, query, "data.summary")
         projected = [row["name"] for row in _project(self.planner, recipe, set(), "data.summary")]
         print(" projected:", projected)
@@ -320,8 +329,8 @@ class TestAi04B2Diagnosis(unittest.TestCase):
         vol = _accepted(plan, "qt.ai.hp.volatility")
         print(" slot:", None if slot is None else (slot.value, slot.source, slot.confirmed))
         print(" step window:", vol.get("window"), "visible:", _names(plan.steps))
-        self.assertEqual(plan.steps[0].skill_name, "qt.ai.system.fallback")
-        self.assertNotIn("000300.SH", str(_accepted(plan, "qt.ai.data.kline")))
+        self.assertIn("qt.ai.data.kline", _names(plan.steps))
+        self.assertIn("000300.SH", str(_accepted(plan, "qt.ai.data.kline")))
         self.assertIsNotNone(slot)
         self.assertEqual(slot.value, 20)
         self.assertEqual(slot.source, "default")
@@ -336,7 +345,7 @@ class TestAi04B2Diagnosis(unittest.TestCase):
         )
         changed_vol = _accepted(changed, "qt.ai.hp.volatility")
         print(" confirmed window:", changed_vol.get("window"), "visible:", _names(changed.steps))
-        self.assertEqual(changed.steps[0].skill_name, "qt.ai.system.fallback")
+        self.assertIn("qt.ai.hp.volatility", _names(changed.steps))
         self.assertEqual(changed_vol.get("window"), 60)
 
     def test_followup_switches_statistic_and_drops_foreign_inputs(self) -> None:
@@ -365,13 +374,12 @@ class TestAi04B2Diagnosis(unittest.TestCase):
         stat = _accepted(second, "qt.ai.hp.returns")
         accepted_names = [row.get("skill_name") for row in (second.assumptions or {}).get("accepted_steps") or []]
         print(" returns inputs:", stat, "accepted:", accepted_names)
-        self.assertEqual(second.steps[0].skill_name, "qt.ai.system.fallback")
         self.assertEqual(second.planner_trace.get("intent_job"), "data.summary")
-        self.assertIn("qt.ai.hp.describe", accepted_names)
-        self.assertNotIn("qt.ai.hp.volatility", accepted_names)
+        self.assertIn("qt.ai.hp.describe", _names(second.steps))
+        self.assertNotIn("qt.ai.hp.volatility", _names(second.steps))
         self.assertNotIn("window", stat)
         self.assertEqual(stat.get("price_htype"), "close")
-        self.assertNotIn("000300.SH", str(_accepted(second, "qt.ai.data.kline")))
+        self.assertIn("000300.SH", str(_accepted(second, "qt.ai.data.kline")))
 
     def test_execute_once_default_vol_and_one_png(self) -> None:
         """四步只取一次数。默认波动对照窗口 20，出图一张且 interactive 为 false。"""

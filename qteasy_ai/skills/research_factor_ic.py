@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from ..contracts import SkillError, SkillMetadata, SkillResult, SkillSideEffects, new_run_id
+from ..slot_graph import code_spec, date_field_spec
 
 
 def _share_codes(shares: Any) -> list[str]:
@@ -145,13 +146,38 @@ def build_factor_ic_summary_skill(
         version="0.1.5",
         summary="Compute cross-sectional factor IC summary (read-only research).",
         inputs_schema={
-            "factor_htype": {"type": "string", "required": False},
-            "return_htype": {"type": "string", "required": False},
+            "factor_htype": {
+                "type": "string",
+                "required": True,
+                "resolve": "column",
+                "label": "Factor column",
+                "hint": "One local history column, such as close.",
+            },
+            "return_htype": {
+                "type": "string",
+                "required": True,
+                "resolve": "column",
+                "label": "Return column",
+                "hint": "One different local history column, such as volume.",
+            },
             "method": {"type": "string", "required": False},
             "min_assets": {"type": "integer", "required": False},
-            "shares": {"type": "string", "required": False},
-            "start": {"type": "string", "required": False},
-            "end": {"type": "string", "required": False},
+            "shares": {
+                **code_spec(required=True),
+                "min_count": 2,
+                "label": "Symbols",
+                "hint": "At least two exchange codes, such as 000001.SZ and 000002.SZ.",
+            },
+            "start": {
+                **date_field_spec("start", required=True, constraint=""),
+                "label": "Start date",
+                "hint": "A calendar date, such as 20240101.",
+            },
+            "end": {
+                **date_field_spec("end", required=True, constraint=""),
+                "label": "End date",
+                "hint": "A calendar date, such as 20240331.",
+            },
             "freq": {"type": "string", "required": False},
         },
         outputs_schema={"metrics": "dict", "data_summary": "dict"},

@@ -245,7 +245,7 @@ class TestAi04CommitOptionalDefaults(unittest.TestCase):
         print(" omitted pending:", _names(omitted), "confirmable:", _confirmable(omitted))
         self.assertNotIn("start", _names(omitted))
         self.assertNotIn("end", _names(omitted))
-        self.assertTrue(_confirmable(omitted))
+        self.assertFalse(_confirmable(omitted))
 
         nulled = _planner(
             [
@@ -303,9 +303,9 @@ class TestAi04CommitOptionalDefaults(unittest.TestCase):
         print(" quiet dates:", history.get("start"), history.get("end"), "confirmable:", _confirmable(quiet))
         print(" kernel:", start, end, "defaults:", (quiet.assumptions or {}).get("slot_defaults"))
         self.assertEqual(quiet.planner_trace.get("intent_job"), "data.read")
-        self.assertFalse(_confirmable(quiet))
-        self.assertNotIn("close", str(history.get("htype_names") or ""))
-        self.assertNotIn("000300.SH", str(history.get("shares") or ""))
+        self.assertTrue(_confirmable(quiet))
+        self.assertIn("close", str(history.get("htype_names") or ""))
+        self.assertIn("000300.SH", str(history.get("shares") or ""))
         self.assertNotIn("start", _names(quiet))
         self.assertNotIn("end", _names(quiet))
         for date in (history.get("start"), history.get("end")):
@@ -317,13 +317,12 @@ class TestAi04CommitOptionalDefaults(unittest.TestCase):
         print(" asked pending:", _names(asked))
         print(" fetched dates:", fetched.get("start"), fetched.get("end"))
         self.assertEqual(asked.planner_trace.get("intent_job"), "data.read")
-        self.assertNotIn("start", _names(asked))
-        self.assertNotIn("end", _names(asked))
+        self.assertIn("start", _names(asked))
+        self.assertIn("end", _names(asked))
         self.assertFalse(_confirmable(asked))
-        accepted = json.dumps((asked.assumptions or {}).get("accepted_steps") or [], ensure_ascii=False)
-        for date in _DATE.findall(accepted):
-            self.assertIn(date, {start, end})
-            self.assertNotIn(date, set(not_three))
+        self.assertNotEqual(fetched.get("start"), start)
+        self.assertNotEqual(fetched.get("end"), end)
+        self.assertNotIn(str(fetched.get("start") or ""), set(not_three))
 
     def test_same_ask_for_hold_compare_and_open(self) -> None:
         """同一条出题函数不按任务名区分持有对比和开放图。"""
@@ -458,15 +457,17 @@ class TestAi04DateCardAnswers(unittest.TestCase):
             plan = _raw_plan(second)
             kline = _raw_inputs(plan, "qt.ai.data.kline")
             portfolio = _raw_inputs(plan, "qt.ai.hp.portfolio")
-            holdings = [item.get("code") for item in (portfolio.get("holdings") or [])]
+            held = [item.get("code") for item in (kline.get("shares") or []) if isinstance(item, dict)]
             print(" confirmable:", "qt.ai.system.fallback" not in [step.get("skill_name") for step in plan.get("steps") or []])
             print(" written:", kline.get("start"), kline.get("end"))
-            print(" holdings:", holdings, "benchmark:", (portfolio.get("benchmark") or {}).get("code"))
+            written_bench = portfolio.get("benchmark")
+            bench_code = written_bench.get("code") if isinstance(written_bench, dict) else written_bench
+            print(" shares:", held, "benchmark:", bench_code)
             self.assertNotIn("qt.ai.system.fallback", [step.get("skill_name") for step in plan.get("steps") or []])
             self.assertEqual(kline.get("start"), "20250101")
             self.assertEqual(kline.get("end"), "20261010")
-            self.assertEqual(holdings, ["600519.SH", "000858.SZ"])
-            self.assertNotEqual((portfolio.get("benchmark") or {}).get("code"), "000300.SH")
+            self.assertEqual(held, ["600519.SH", "000858.SZ"])
+            self.assertFalse(bench_code)
 
     def test_unparsed_chinese_date_returns_to_the_same_question(self) -> None:
         """无模型解释不出中文日期时，只问这一题并带 error。"""
@@ -567,7 +568,7 @@ class TestAi04DateCardAnswers(unittest.TestCase):
             self.assertNotIn("20250405", json.dumps(plan, ensure_ascii=False))
             self.assertIn("qt.ai.system.fallback", skills)
             self.assertEqual(
-                [item.get("code") for item in (portfolio.get("holdings") or [])],
+                [item.get("code") for item in (kline.get("shares") or []) if isinstance(item, dict)],
                 ["600519.SH", "000858.SZ"],
             )
 

@@ -11,7 +11,7 @@
 
 """意图已经落到步骤图之后的投影、填槽和澄清卡。
 
-不另写一套槽名单。因子 IC 的手写槽不进这里。
+不另写一套槽名单。必填和收法写在技能合同上。
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ import re
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from .slot_decl import clarification_prompt
-from .wire import align_steps, choice_card
+from .wire import _can_emit_panel, align_steps, choice_card
 from .wires import format_wire_digest
 
 _SKIP = {"upstream_payload", "upstream_payloads"}
@@ -332,41 +332,6 @@ def dtype_spec(*, required: bool, examples: Sequence[str] = ()) -> Dict[str, Any
             + ". These examples are not the full catalog."
         )
     return spec
-
-
-FACTOR_IC_SLOT_DECLS: Dict[str, Dict[str, Any]] = {
-    "shares": {
-        "resolve": "code",
-        "min_count": 2,
-        "required": True,
-        "label": "Symbols",
-        "hint": "At least two exchange codes, such as 000001.SZ and 000002.SZ.",
-    },
-    "start": {
-        "format": "YYYYMMDD",
-        "required": True,
-        "label": "Start date",
-        "hint": "A calendar date, such as 20240101.",
-    },
-    "end": {
-        "format": "YYYYMMDD",
-        "required": True,
-        "label": "End date",
-        "hint": "A calendar date, such as 20240331.",
-    },
-    "factor_htype": {
-        "resolve": "column",
-        "required": True,
-        "label": "Factor column",
-        "hint": "One local history column, such as close.",
-    },
-    "return_htype": {
-        "resolve": "column",
-        "required": True,
-        "label": "Return column",
-        "hint": "One different local history column, such as volume.",
-    },
-}
 
 
 def code_spec(*, required: bool, element: str = "", min_count: int = 0) -> Dict[str, Any]:
@@ -1210,39 +1175,6 @@ def _exact_sentence_candidates(query: str) -> Dict[str, Any]:
     return copied
 
 
-def _portfolio_needs_weight(slot: Dict[str, Any], steps: Sequence[Any]) -> bool:
-    """组合步既没有 mode 也没有权重列表时，权重格仍要问。
-
-    不读任务原句。等权或加权已经写在步骤上时不再问。
-
-    Parameters
-    ----------
-    slot : dict
-        当前投影槽。
-    steps : sequence
-        当前步骤。
-
-    Returns
-    -------
-    bool
-        这一格是权重，并且组合步上还没有 mode 或数字权重。
-    """
-
-    if str(slot.get("name") or "") != "weights" or slot.get("filled"):
-        return False
-    saw_portfolio = False
-    for step in steps:
-        if step.skill_name != _PORTFOLIO_SKILL:
-            continue
-        saw_portfolio = True
-        inputs = step.inputs if isinstance(step.inputs, dict) else {}
-        if str(inputs.get("mode") or "") in {"equal", "weighted"}:
-            return False
-        if _as_weight_list(inputs.get("weights")):
-            return False
-    return saw_portfolio
-
-
 _NOT_GIVEN = "用户未明确给出"
 
 
@@ -1314,10 +1246,6 @@ def _judge_slots(
             checked = accept_slot_value(slot, current, source)
             if checked in (None, "", []):
                 rejected[name] = _reject_reason(slot, current)
-            continue
-        mode_ready = str((candidates or {}).get("mode") or "") in {"equal", "weighted"}
-        if _portfolio_needs_weight(slot, steps) and not mode_ready:
-            rejected[name] = _reject_reason(slot, "")
             continue
         metric_open = (
             name == "metric"
@@ -1461,6 +1389,165 @@ def _static_fill_candidates(
     return found, "template", sentence if found else ""
 
 
+def _standalone_closed(slot: Dict[str, Any], text: str) -> str:
+    """别名或 enum 作为整句、整词出现时收成规范值。夹在中文里的词不算。"""
+
+    aliases = slot.get("aliases") if isinstance(slot.get("aliases"), dict) else {}
+    enum = [
+        str(item)
+        for item in (slot.get("enum") or [])
+        if str(item).strip() and str(item).lower() != "none"
+    ]
+    stripped = str(text or "").strip()
+    enum_keys = {item.lower() for item in enum}
+    if stripped and (_alias_hit(slot, stripped) or stripped.lower() in enum_keys):
+        accepted = _accept_closed(slot, stripped)
+        if accepted:
+            return str(accepted)
+    for token in re.findall(r"[A-Za-z][A-Za-z0-9_]*", stripped):
+        if token.lower() == "none":
+            continue
+        if token.lower() not in enum_keys and _alias_hit(slot, token) is None:
+            continue
+        accepted = _accept_closed(slot, token)
+        if accepted:
+            return str(accepted)
+    for key, canon in aliases.items():
+        label = str(key)
+        if not label or re.search(r"[\u4e00-\u9fff]", label) is None:
+            continue
+        if re.search(r"(?<![\u4e00-\u9fff])" + re.escape(label) + r"(?![\u4e00-\u9fff])", stripped):
+            return str(canon)
+    return ""
+
+
+def _sentence_slot_hits(
+    planner: Any,
+    projected: Sequence[Dict[str, Any]],
+    text: str,
+) -> Tuple[Set[str], Dict[str, Any]]:
+    """用这一格已有的收值规则对照原文。协议键不在这里。
+
+    Parameters
+    ----------
+    planner : Planner
+        用来抽句中已经写出的日期。
+    projected : sequence of dict
+        当前用户槽。
+    text : str
+        用户句、修改句和澄清回答。
+
+    Returns
+    -------
+    tuple
+        点到的槽名，以及原文里已经收得成的值。``mode`` 可以在值里，不单独立槽。
+    """
+
+    mentioned: Set[str] = set()
+    values: Dict[str, Any] = {}
+    by_name = {
+        str(slot.get("name") or ""): slot
+        for slot in projected
+        if str(slot.get("name") or "")
+    }
+    commit = commit_query(text)
+    commit_values = commit.get("values") if isinstance(commit.get("values"), dict) else {}
+    unresolved = {
+        str(item.get("name") or "")
+        for item in (commit.get("unresolved") or [])
+        if isinstance(item, dict)
+    }
+    named = {str(item) for item in (commit.get("mentioned") or [])}
+    bench = str(commit_values.get("benchmark") or "")
+    alias_codes = [
+        code
+        for _pos, kind, code in _symbol_tokens(text)
+        if kind == "alias" and code
+    ]
+    held_aside: Set[str] = set()
+    if "benchmark" in by_name and ("benchmark" in named or alias_codes):
+        mentioned.add("benchmark")
+        if bench:
+            values["benchmark"] = bench
+        elif alias_codes:
+            values["benchmark"] = alias_codes[0]
+        held_aside = {bench, *alias_codes} - {""}
+    share_names = [
+        name
+        for name, slot in by_name.items()
+        if name != "benchmark"
+        and (
+            str(slot.get("resolve") or "") == "code"
+            or str(slot.get("element") or "") in {"code", "constituent_code", "comparison_code"}
+        )
+    ]
+    if share_names and "shares" in named:
+        parts = [
+            part
+            for part in str(commit_values.get("shares") or "").split(",")
+            if part and part not in held_aside
+        ]
+        if parts:
+            for name in share_names:
+                mentioned.add(name)
+                values[name] = ",".join(parts)
+        elif "shares" in unresolved:
+            for name in share_names:
+                mentioned.add(name)
+    if "freq" in by_name and "freq" in named:
+        mentioned.add("freq")
+        if commit_values.get("freq"):
+            values["freq"] = commit_values["freq"]
+    weight = commit_weight_text(text)
+    weight_values = weight.get("values") if isinstance(weight.get("values"), dict) else {}
+    if weight.get("status") == "value" and weight_values.get("mode") == "equal":
+        values["mode"] = "equal"
+    elif weight.get("status") == "value" and weight_values.get("weights"):
+        if "weights" in by_name:
+            mentioned.add("weights")
+            values["weights"] = list(weight_values["weights"])
+        values["mode"] = "weighted"
+    elif weight.get("status") == "unresolved" and "weights" in by_name:
+        mentioned.add("weights")
+    extract = getattr(planner, "_extract_market_inputs", None)
+    market = extract(text) if extract is not None else {}
+    if not isinstance(market, dict):
+        market = {}
+    for name in ("start", "end"):
+        if name not in by_name:
+            continue
+        raw = market.get(name)
+        if raw:
+            mentioned.add(name)
+            values[name] = raw
+            continue
+        if window_phrase(text):
+            mentioned.add(name)
+    for name, slot in by_name.items():
+        if name in mentioned:
+            continue
+        resolve = str(slot.get("resolve") or "")
+        if name in {"htype_names", "names"} or resolve == "dtype":
+            if not dtype_tokens(text):
+                continue
+            phrase, ambiguous = _resolve_phrase(text)
+            if not phrase and not ambiguous:
+                continue
+            mentioned.add(name)
+            if phrase and not ambiguous:
+                values[name] = phrase
+            continue
+        if resolve in {"code", "weights", "column"} or str(slot.get("format") or "") == "YYYYMMDD":
+            continue
+        if not (slot.get("aliases") or slot.get("enum") or slot.get("vocabulary")):
+            continue
+        hit = _standalone_closed(slot, text)
+        if hit:
+            mentioned.add(name)
+            values[name] = hit
+    return mentioned, values
+
+
 def _fill_cycle(
     planner: Any,
     steps: Sequence[Any],
@@ -1471,7 +1558,7 @@ def _fill_cycle(
     model_revision: bool = False,
     held_back: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """一圈只出一次候选，再质检一次。不按任务名分叉，也不写计划记录。"""
+    """一圈只出一次候选，再质检一次。协议键不是提及，点到与否对照原文。"""
 
     provider = getattr(planner, "provider", None)
     if provider is not None and model_revision:
@@ -1487,15 +1574,30 @@ def _fill_cycle(
     else:
         candidates, source, protocol = _static_fill_candidates(sentence, history)
     open_rows = _open_slot_answers(history)
+    source_text = sentence
+    if str(revision_query or "").strip():
+        source_text = source_text + "\n" + str(revision_query)
+    touched, extracted = _sentence_slot_hits(planner, projected, source_text)
+    for name, value in extracted.items():
+        if value in (None, "", []):
+            continue
+        candidates[name] = value
     for name, row in open_rows.items():
         candidates[name] = row.get("answer")
-    mentioned = {str(key) for key in candidates if str(key) != "mode"}
+    mentioned = set(touched)
+    for name in open_rows:
+        mentioned.add(str(name))
+    if source == "template":
+        for key, value in candidates.items():
+            if str(key) == "mode" or value in (None, "", []):
+                continue
+            mentioned.add(str(key))
     report = _judge_slots(
         projected,
         steps,
         candidates,
         mentioned,
-        sentence,
+        source_text,
         history,
         held_back,
     )
@@ -1772,10 +1874,6 @@ def _fill_graph(
     for step in steps:
         if step.skill_name == "qt.ai.data.history":
             recipe_htype = str((step.inputs or {}).get("htype_names") or "") or recipe_htype
-    if carry_steps is not None:
-        for step in steps:
-            if isinstance(getattr(step, "inputs", None), dict):
-                step.inputs.pop("shares", None)
     prewritten: Dict[str, Any] = {}
     for slot in projected:
         name = str(slot.get("name") or "")
@@ -1789,8 +1887,6 @@ def _fill_graph(
     held_back: Dict[str, Any] = {}
     for slot in projected:
         if slot["filled"] or slot["name"] not in confirmed:
-            continue
-        if carry_steps is not None and slot["name"] == "shares":
             continue
         raw = confirmed[slot["name"]]
         if slot.get("element"):
@@ -1809,8 +1905,6 @@ def _fill_graph(
             slot["filled"] = True
             slot["value"] = value
     for name, raw in confirmed.items():
-        if carry_steps is not None and name == "shares":
-            continue
         if any(str(slot.get("name") or "") == name for slot in projected):
             continue
         _write_empty(planner, steps, name, raw)
@@ -1883,6 +1977,16 @@ def _fill_graph(
                 accepted_now.pop(name, None)
     _apply_judged(planner, steps, projected, report, candidates)
     _seal_elements(planner, steps, projected, closed_items)
+    judged_rejected = report.get("rejected")
+    if not isinstance(judged_rejected, dict):
+        judged_rejected = {}
+        report["rejected"] = judged_rejected
+    for name in _open_any_of_names(planner, steps, projected):
+        if name in judged_rejected:
+            continue
+        slot = next((item for item in projected if str(item.get("name") or "") == name), None)
+        judged_rejected[name] = _reject_reason(slot or {"name": name}, "")
+        _clear_slot(planner, steps, name)
     for step in steps:
         if step.skill_name != _PORTFOLIO_SKILL or not isinstance(step.inputs, dict):
             continue
@@ -1891,6 +1995,15 @@ def _fill_graph(
     for name in _reject_weight_count(steps):
         rejected.setdefault(name, "Weight count does not match the holdings.")
         _clear_slot(planner, steps, name)
+    if _mixed_asset_value(steps, candidates if isinstance(candidates, dict) else {}):
+        rejected["asset_type"] = "A mixed stock and index list only allows an empty asset type."
+        _clear_slot(planner, steps, "asset_type")
+        for slot in projected:
+            if str(slot.get("name") or "") != "asset_type":
+                continue
+            slot["enum"] = []
+            slot["vocabulary"] = []
+            slot["aliases"] = {}
     same_column = reject_same_history_column(projected, set(report.get("accepted") or {}), steps, planner)
     for name, reason in same_column.items():
         rejected.setdefault(str(name), str(reason))
@@ -2206,7 +2319,6 @@ def _pending_after_fill(
             or slot["name"] in forced
             or bool(str(errors.get(slot["name"]) or ""))
             or _must_ask(slot, steps)
-            or _portfolio_needs_weight(slot, steps)
         )
         if not ask:
             continue
@@ -2810,24 +2922,33 @@ def _schema(planner: Any, skill_name: str) -> Dict[str, Any]:
     return dict(getattr(meta, "inputs_schema", None) or {})
 
 
-def _step_fields(step: Any, schema: Dict[str, Any]) -> Dict[str, Any]:
-    """共享 schema 被这一步的槽声明盖过。声明不进 inputs。"""
+def is_user_slot_spec(spec: Dict[str, Any]) -> bool:
+    """技能合同上带收法、必填或三态的字段才是用户槽。"""
 
-    fields = {
+    if not isinstance(spec, dict):
+        return False
+    return bool(
+        spec.get("required")
+        or spec.get("resolve")
+        or spec.get("format")
+        or spec.get("enum")
+        or spec.get("aliases")
+        or spec.get("vocabulary")
+        or spec.get("element")
+        or spec.get("min_count")
+        or spec.get("default_kind")
+        or ("default" in spec and spec.get("default") not in (None, ""))
+    )
+
+
+def _step_fields(step: Any, schema: Dict[str, Any]) -> Dict[str, Any]:
+    """投影只读技能合同。步骤上留下的旧声明不覆盖。"""
+
+    del step
+    return {
         key: dict(spec) if isinstance(spec, dict) else spec
         for key, spec in (schema or {}).items()
     }
-    decls = getattr(step, "slot_decls", None) or {}
-    if not isinstance(decls, dict):
-        return fields
-    for key, decl in decls.items():
-        name = str(key)
-        if not isinstance(decl, dict) or name not in fields:
-            continue
-        base = dict(fields.get(name) or {})
-        base.update(decl)
-        fields[name] = base
-    return fields
 
 
 def _any_of_groups(planner: Any, skill_name: str) -> List[List[str]]:
@@ -4408,6 +4529,20 @@ def _mixed_equity_index(codes: Sequence[str]) -> bool:
     return has_index and has_other
 
 
+def _mixed_asset_value(steps: Sequence[Any], candidates: Mapping[str, Any]) -> str:
+    """混合代码上写出的资产类型。空着就不是冲突。"""
+
+    if not _mixed_equity_index(portfolio_fetch_codes(steps)):
+        return ""
+    raw = candidates.get("asset_type")
+    if raw in (None, "", []):
+        raw = _read_input(steps, "asset_type")
+    text = str(raw or "").strip().upper()
+    if text in {"E", "IDX"}:
+        return text
+    return ""
+
+
 def _pad_weights(shares: Sequence[str], benchmark: str, weights: Sequence[float]) -> List[float]:
     """按并完之后的顺序，在基准下标补 0。长度对不上就保持原列表。"""
 
@@ -5043,8 +5178,7 @@ def _write_element(planner: Any, steps: Sequence[Any], name: str, value: Any) ->
         if name == "shares" and step.skill_name == "qt.ai.hp.plot":
             continue
         schema = _schema(planner, step.skill_name)
-        decls = getattr(step, "slot_decls", None) or {}
-        if name not in schema and name not in decls:
+        if name not in schema:
             continue
         step.inputs[name] = value
 
@@ -5164,13 +5298,62 @@ def _confirmed_benchmark_code(value: Any) -> str:
 
 
 def _holding_items(steps: Sequence[Any]) -> List[Dict[str, Any]]:
-    """组合步上的持有项。"""
+    """用户槽 shares 上的持有项。组合步不再另存一份。"""
 
     for step in steps:
-        if step.skill_name != _PORTFOLIO_SKILL:
+        if getattr(step, "skill_name", "") == _PORTFOLIO_SKILL:
             continue
-        return _as_item_list((step.inputs or {}).get("holdings"))
+        items = _as_item_list((getattr(step, "inputs", None) or {}).get("shares"))
+        if items:
+            return items
     return []
+
+
+def portfolio_fetch_codes(steps: Sequence[Any]) -> List[str]:
+    """持有代码再并上组合步已经给出的基准。不写回用户槽。
+
+    Parameters
+    ----------
+    steps : sequence
+        整张图。基准为空时结果就是持有代码。
+
+    Returns
+    -------
+    list of str
+        这一次取数要交给内核的代码。顺序是持有项在前，基准在后。
+    """
+
+    codes: List[str] = []
+    for code in _held_codes(steps):
+        if code and code not in codes:
+            codes.append(code)
+    for step in steps:
+        if getattr(step, "skill_name", "") != _PORTFOLIO_SKILL:
+            continue
+        bench = _confirmed_benchmark_code((getattr(step, "inputs", None) or {}).get("benchmark"))
+        if bench and bench not in codes:
+            codes.append(bench)
+    return codes
+
+
+def fetch_call_shares(step: Any, steps: Sequence[Any], metadata_of: Any) -> str:
+    """取数步能交出面板、并且组合步依赖它时，返回调用代码。否则空串。"""
+
+    try:
+        meta = metadata_of(getattr(step, "skill_name", ""))
+    except (KeyError, AttributeError, TypeError):
+        return ""
+    if not _can_emit_panel(meta):
+        return ""
+    step_id = str(getattr(step, "step_id", "") or "")
+    depended = any(
+        getattr(other, "skill_name", "") == _PORTFOLIO_SKILL
+        and step_id in [str(item) for item in (getattr(other, "depends_on", None) or [])]
+        for other in steps
+    )
+    if not depended:
+        return ""
+    return ",".join(portfolio_fetch_codes(steps))
 
 
 
@@ -5250,8 +5433,7 @@ def _clear_slot(planner: Any, steps: Sequence[Any], name: str) -> None:
         if name == "shares" and step.skill_name == "qt.ai.hp.plot":
             continue
         schema = _schema(planner, step.skill_name)
-        decls = getattr(step, "slot_decls", None) or {}
-        if name not in schema and name not in decls:
+        if name not in schema:
             continue
         if isinstance(step.inputs, dict):
             step.inputs.pop(name, None)
@@ -5442,41 +5624,16 @@ def apply_ordered_answers(
 
 
 def _finish_portfolio_graph(steps: List[Any], query: str) -> None:
-    """持有都确认后才把代码拼进取数 shares。基准项留在 inputs 里。"""
+    """超额时改后续步骤。取数代码由调用参数带上，不写回用户槽。"""
+
+    del query
 
     portfolios = [step for step in steps if step.skill_name == _PORTFOLIO_SKILL]
     if not portfolios:
         return
-    holdings = _holding_items(steps)
-    ready = bool(holdings) and all(str(item.get("status") or "") == "confirmed" for item in holdings)
-    benchmark = ""
-    for step in portfolios:
-        benchmark = _confirmed_benchmark_code((step.inputs or {}).get("benchmark")) or benchmark
-    kline_codes: List[str] = []
-    if ready:
-        kline_codes = [str(item.get("code") or "") for item in holdings if item.get("code")]
-        if benchmark and benchmark not in kline_codes:
-            kline_codes.append(benchmark)
-        for step in steps:
-            if step.skill_name != _KLINE_SKILL:
-                continue
-            if kline_codes:
-                step.inputs["shares"] = ",".join(kline_codes)
-            asset = str((step.inputs or {}).get("asset_type") or "").strip().upper()
-            if asset in {"E", "IDX"} and _mixed_equity_index(kline_codes):
-                step.inputs.pop("asset_type", None)
     excess_only = False
     for step in portfolios:
-        weights = _as_weight_list((step.inputs or {}).get("weights"))
-        if (
-            ready
-            and benchmark
-            and weights
-            and kline_codes
-            and str((step.inputs or {}).get("mode") or "") != "equal"
-        ):
-            weights = _pad_weights(kline_codes, benchmark, weights)
-            step.inputs["weights"] = weights
+        benchmark = _confirmed_benchmark_code((step.inputs or {}).get("benchmark"))
         current = str((step.inputs or {}).get("benchmark_output") or "").strip()
         if not benchmark:
             if not isinstance((step.inputs or {}).get("benchmark"), dict):

@@ -369,25 +369,34 @@ def _collect_slots(
     return [(key, collected[key]) for key in sorted(collected)]
 
 
-def _job_slot_meta(job: str) -> Dict[str, Dict[str, str]]:
-    """当前 Job 的槽 label 与 hint。没有声明时为空。"""
+def _skill_slot_meta(
+    steps: Sequence[Dict[str, Any]],
+    registry: Any = None,
+) -> Dict[str, Dict[str, str]]:
+    """人读 label 与 hint 来自步骤上的技能合同。jobs.json 不再决定问哪些。"""
 
-    name = str(job or "").strip()
-    if not name:
-        return {}
-    from .intents import load_default_catalog
-
-    rows = load_default_catalog().job_slots(name)
-    meta: Dict[str, Dict[str, str]] = {}
-    for item in rows:
-        slot = str(item.get("name") or "").strip()
-        if not slot:
+    found: Dict[str, Dict[str, str]] = {}
+    if registry is None:
+        return found
+    for step in steps:
+        skill_name = str(step.get("skill_name") or "").strip()
+        if not skill_name:
             continue
-        meta[slot] = {
-            "label": str(item.get("label") or slot),
-            "hint": str(item.get("hint") or "").strip(),
-        }
-    return meta
+        try:
+            meta = registry.get_metadata(skill_name)
+        except (KeyError, AttributeError, TypeError):
+            continue
+        schema = getattr(meta, "inputs_schema", None) or {}
+        for key, spec in schema.items():
+            name = str(key or "").strip()
+            if not name or name in found or not isinstance(spec, dict):
+                continue
+            label = str(spec.get("label") or "").strip()
+            hint = str(spec.get("hint") or "").strip()
+            if not label and not hint:
+                continue
+            found[name] = {"label": label or name, "hint": hint}
+    return found
 
 
 def _skill_title(skill_name: str, registry: Any = None) -> str:
@@ -806,7 +815,7 @@ def tool_plan_to_markdown(
     sources = dict(raw_sources) if isinstance(raw_sources, dict) else {}
     trace = unpacked["planner_trace"] if isinstance(unpacked["planner_trace"], dict) else {}
     job = str(trace.get("intent_job") or "").strip()
-    slot_meta = _job_slot_meta(job)
+    slot_meta = _skill_slot_meta(steps, registry)
     slots = _collect_slots(assumptions, steps, extra=set(slot_meta))
     risk = _overall_risk([_side_effects_label(item.get("side_effects")) for item in steps])
     mode_r = _mode_r_body(

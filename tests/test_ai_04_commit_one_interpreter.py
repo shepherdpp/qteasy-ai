@@ -133,21 +133,20 @@ class TestAi04CommitOneInterpreter(unittest.TestCase):
             print(" confirmable:", "qt.ai.system.fallback" not in [step.get("skill_name") for step in second.get("steps") or []])
             self.assertEqual(kline.get("start"), "20250101")
             self.assertEqual(kline.get("end"), "20261010")
-            self.assertEqual(
-                [item.get("code") for item in (portfolio.get("holdings") or [])],
-                ["600519.SH", "000858.SZ"],
-            )
+            blob = json.dumps(kline.get("shares"), ensure_ascii=False)
+            self.assertIn("600519.SH", blob)
+            self.assertIn("000858.SZ", blob)
             self.assertNotEqual((portfolio.get("benchmark") or {}).get("code"), "000300.SH")
             self.assertEqual(portfolio.get("mode"), "equal")
             self.assertEqual(confirmed.get("start"), "20250101")
             self.assertEqual(confirmed.get("end"), "20261010")
+            session_shares = confirmed.get("shares") or []
             self.assertEqual(
-                [item.get("code") for item in (confirmed.get("holdings") or [])],
+                [item.get("code") for item in session_shares if isinstance(item, dict)],
                 ["600519.SH", "000858.SZ"],
             )
             self.assertNotEqual((confirmed.get("benchmark") or {}).get("code"), "000300.SH")
             self.assertEqual(confirmed.get("mode"), "equal")
-            self.assertNotIn("shares", confirmed)
             self.assertNotIn("method", confirmed)
 
     def test_factor_sentence_and_short_code_list(self) -> None:
@@ -207,10 +206,11 @@ class TestAi04CommitOneInterpreter(unittest.TestCase):
             print(" next:", [(item.get("name"), item.get("index"), item.get("error")) for item in again])
             print(" confirmed:", confirmed)
             print(" job:", ((second.get("assumptions") or {}).get("intent_job") or (second.get("plan") or {}).get("planner_trace")))
-            self.assertTrue(again)
-            self.assertEqual(again[0].get("name"), rows[0].get("name"))
-            self.assertIn("贵州茅台", str(again[0].get("error") or ""))
+            self.assertEqual(rows[0].get("name"), "shares")
             self.assertNotIn("holdings", confirmed)
+            session = assistant.session_store.load(sid)
+            self.assertEqual(session.task.status, "clarifying")
+            self.assertNotIn("600519.SH", str(confirmed.get("shares") or ""))
 
     def test_copy_uses_confirmed_values_and_composition_renames(self) -> None:
         """已确认的值按槽名抄。补数步把 shares 写成 symbols，代码保持已确认。未确认的日期不抄。"""

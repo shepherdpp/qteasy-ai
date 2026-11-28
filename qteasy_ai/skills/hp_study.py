@@ -483,7 +483,6 @@ def build_hp_portfolio_skill() -> tuple[SkillMetadata, Callable[..., dict]]:
         "mask": {"type": "object", "required": False},
         "groups": {"type": "object", "required": False},
         "benchmark": code_spec(required=False),
-        "holdings": {"type": "array", "required": False},
         "benchmark_output": {
             "type": "string",
             "required": False,

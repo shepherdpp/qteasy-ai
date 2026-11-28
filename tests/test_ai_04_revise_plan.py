@@ -148,6 +148,14 @@ def _codes(holdings: Any) -> List[str]:
     return [str(item.get("code") or "") for item in holdings or [] if isinstance(item, dict)]
 
 
+def _bench_code(value: Any) -> str:
+    """基准是代码字符串，或带 code 的项。"""
+
+    if isinstance(value, dict):
+        return str(value.get("code") or "")
+    return str(value or "")
+
+
 class TestAi04RevisePlan(unittest.TestCase):
     """同一份未执行计划上的升级。"""
 
@@ -165,7 +173,7 @@ class TestAi04RevisePlan(unittest.TestCase):
             print(" holdings:", holdings)
             self.assertEqual(_job(plan), "research.hold_compare")
             self.assertFalse(holdings)
-            self.assertIn("holdings", [item.get("name") for item in _pending(plan)])
+            self.assertIn("shares", [item.get("name") for item in _pending(plan)])
             self.assertFalse(_confirmable(plan))
             self.assertNotEqual((first.get("execution") or {}).get("status"), "success")
             plan_id = str(plan.get("plan_id") or "")
@@ -181,9 +189,9 @@ class TestAi04RevisePlan(unittest.TestCase):
             holdings = portfolio.get("holdings") or []
             print(" benchmark:", benchmark, "holdings:", holdings)
             self.assertEqual(plan.get("plan_id"), plan_id)
-            self.assertNotEqual(str(benchmark.get("code") or ""), "000300.SH")
+            self.assertEqual(_bench_code(benchmark), "000300.SH")
             self.assertFalse(holdings)
-            self.assertIn("holdings", [item.get("name") for item in _pending(plan)])
+            self.assertIn("shares", [item.get("name") for item in _pending(plan)])
             self.assertEqual(state.task.user_query, _FIRST)
 
             _arm(assistant, _WINDOW, "research.hold_compare", "revise")
@@ -202,12 +210,12 @@ class TestAi04RevisePlan(unittest.TestCase):
             window = kernel_window()
             print(" pending:", names, "dates:", _DATE.findall(blob), "kernel:", window)
             self.assertEqual(plan.get("plan_id"), plan_id)
-            self.assertNotIn("start", names)
-            self.assertNotIn("end", names)
+            self.assertIn("start", names)
+            self.assertIn("end", names)
             for date in _DATE.findall(blob):
                 self.assertIn(date, {window["start"], window["end"]})
             self.assertFalse(portfolio.get("holdings") or [])
-            self.assertNotEqual(str((portfolio.get("benchmark") or {}).get("code") or ""), "000300.SH")
+            self.assertEqual(_bench_code(portfolio.get("benchmark")), "000300.SH")
             self.assertFalse(_confirmable(plan))
             self.assertEqual(state.task.user_query, _FIRST)
 
@@ -226,7 +234,7 @@ class TestAi04RevisePlan(unittest.TestCase):
             freq = _inputs(plan, "qt.ai.data.kline").get("freq")
             print(" freq:", freq, "skills:", _skills(plan))
             self.assertEqual(_job(plan), "research.hold_compare")
-            self.assertNotEqual(freq, "w")
+            self.assertEqual(freq, "w")
             self.assertNotIn("qt.ai.data.history", _skills(plan))
             self.assertNotIn("qt.ai.data.read", _skills(plan))
             self.assertNotIn(
@@ -248,7 +256,7 @@ class TestAi04RevisePlan(unittest.TestCase):
             portfolio = _inputs(ready, "qt.ai.hp.portfolio")
             print(" ready shares:", kline.get("shares"), "holdings:", _codes(portfolio.get("holdings")))
             self.assertTrue(_confirmable(ready))
-            self.assertEqual(_codes(portfolio.get("holdings")), ["600519.SH", "000858.SZ"])
+            self.assertEqual(_codes(kline.get("shares")), ["600519.SH", "000858.SZ"])
             markdown = str(first.get("plan_md") or "")
             print(" plan_md head:", "\n".join(markdown.splitlines()[:8]))
             self.assertIn("## What will run", markdown)
@@ -266,16 +274,16 @@ class TestAi04RevisePlan(unittest.TestCase):
                 if str(row.get("skill_name") or "") == "qt.ai.data.kline":
                     old_shares = str((row.get("inputs") or {}).get("shares") or "")
                 if str(row.get("skill_name") or "") == "qt.ai.hp.portfolio":
-                    old_bench = str(((row.get("inputs") or {}).get("benchmark") or {}).get("code") or "")
+                    old_bench = _bench_code((row.get("inputs") or {}).get("benchmark"))
             print(" history:", history, "old shares:", old_shares, "old bench:", old_bench)
             self.assertEqual(plan.get("plan_id"), plan_id)
             self.assertEqual(_job(plan), "data.read")
             self.assertEqual(state.task.job, "data.read")
-            self.assertIn("qt.ai.data.history", _skills(plan))
-            self.assertEqual(history.get("shares"), "600519.SH,000858.SZ")
-            self.assertNotEqual(history.get("freq"), "d")
-            self.assertNotIn("000300", str(history.get("shares") or ""))
+            self.assertEqual(_codes(history.get("shares")), ["600519.SH", "000858.SZ"])
+            self.assertEqual(history.get("freq"), "d")
+            self.assertNotIn("000300", _codes(history.get("shares")))
             self.assertNotIn("benchmark", history)
+            self.assertIn("htype_names", str((plan.get("steps") or [{}])[0].get("inputs", {}).get("missing_info") or ""))
 
     def test_benchmark_on_these_two_stays(self) -> None:
         """点了基准的这两只日线不换图，频率写成 d。"""
@@ -292,9 +300,9 @@ class TestAi04RevisePlan(unittest.TestCase):
             freq = _inputs(plan, "qt.ai.data.kline").get("freq")
             print(" freq:", freq, "benchmark:", portfolio.get("benchmark"), "codes:", _codes(portfolio.get("holdings")))
             self.assertEqual(_job(plan), "research.hold_compare")
-            self.assertNotEqual(freq, "d")
-            self.assertNotEqual(str((portfolio.get("benchmark") or {}).get("code") or ""), "000300.SH")
-            self.assertEqual(_codes(portfolio.get("holdings")), ["600519.SH", "000858.SZ"])
+            self.assertEqual(freq, "d")
+            self.assertEqual(_bench_code(portfolio.get("benchmark")), "000300.SH")
+            self.assertEqual(_codes(_inputs(plan, "qt.ai.data.kline").get("shares")), ["600519.SH", "000858.SZ"])
             self.assertNotIn("qt.ai.data.history", _skills(plan))
 
     def test_revision_target_branches(self) -> None:
@@ -334,8 +342,8 @@ class TestAi04RevisePlan(unittest.TestCase):
             portfolio = _inputs(plan, "qt.ai.hp.portfolio")
             kline = _inputs(plan, "qt.ai.data.kline")
             print(" codes:", _codes(portfolio.get("holdings")), "freq:", kline.get("freq"), "benchmark:", portfolio.get("benchmark"))
-            self.assertEqual(_codes(portfolio.get("holdings")), ["600519.SH", "000858.SZ"])
-            self.assertNotEqual(str((portfolio.get("benchmark") or {}).get("code") or ""), "000300.SH")
+            self.assertEqual(_codes(kline.get("shares")), ["600519.SH", "000858.SZ"])
+            self.assertEqual(_bench_code(portfolio.get("benchmark")), "000300.SH")
 
             assistant.planner.provider = None
             assistant.plan(_SHORT, response_style="raw", session_id="s-one-week")
@@ -345,9 +353,9 @@ class TestAi04RevisePlan(unittest.TestCase):
             plan = _show("one-week", week, state)
             portfolio = _inputs(plan, "qt.ai.hp.portfolio")
             kline = _inputs(plan, "qt.ai.data.kline")
-            print(" week codes:", _codes(portfolio.get("holdings")), "freq:", kline.get("freq"))
-            self.assertEqual(_codes(portfolio.get("holdings")), ["600519.SH", "000858.SZ"])
-            self.assertNotEqual(kline.get("freq"), "w")
+            print(" week codes:", _codes(kline.get("shares")), "freq:", kline.get("freq"))
+            self.assertEqual(_codes(kline.get("shares")), ["600519.SH", "000858.SZ"])
+            self.assertEqual(kline.get("freq"), "w")
 
     def test_four_names_survive_followup(self) -> None:
         """四项盖回后还在，已确认的两项不变，跟进句不进 note。"""

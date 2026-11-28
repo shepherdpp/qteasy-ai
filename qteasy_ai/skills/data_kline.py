@@ -48,7 +48,7 @@ def build_data_kline_skill(
         version="0.1.0",
         summary="Read a local OHLCV HistoryPanel via get_kline.",
         inputs_schema={
-            "shares": code_spec(required=True),
+            "shares": code_spec(required=True, element="code", min_count=1),
             "start": {
                 **date_field_spec("start", required=False, constraint=""),
                 "default_kind": "kernel_window",
