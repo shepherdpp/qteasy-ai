@@ -158,7 +158,10 @@ def build_factor_ic_summary_skill(
                 "required": True,
                 "resolve": "column",
                 "label": "Return column",
-                "hint": "One different local history column, such as volume.",
+                "hint": (
+                    "One different local history column, such as volume. "
+                    "This skill does not compute or shift return columns."
+                ),
             },
             "method": {"type": "string", "required": False},
             "min_assets": {"type": "integer", "required": False},

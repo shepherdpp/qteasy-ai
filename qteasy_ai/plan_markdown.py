@@ -377,7 +377,12 @@ def _skill_slot_meta(
 
     found: Dict[str, Dict[str, str]] = {}
     if registry is None:
-        return found
+        try:
+            from .app import build_default_registry
+
+            registry = build_default_registry()
+        except Exception:
+            return found
     for step in steps:
         skill_name = str(step.get("skill_name") or "").strip()
         if not skill_name:

@@ -22,7 +22,7 @@ from qteasy_ai.slot_graph import _read_model_revision, accept_yyyymmdd, kernel_w
 
 _READY = "600519 和 000858 做一条等权组合"
 _PAST = "起止时间改为过去两年"
-_BANK = "增加一只股票：兴业银行"
+_BANK = "增加一只股票：000001"
 
 
 def _assistant(temp_dir: str) -> QteasyAssistant:
@@ -115,7 +115,7 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
         self.assertEqual(already, "20250101")
 
     def test_invented_dates_are_not_written(self) -> None:
-        """协议补出的起止不落在步骤上，也不写回内核窗口。"""
+        """协议补出的起止（句子里没有）不落在步骤上，也不写回内核窗口；已写的代码仍保留在快照。"""
 
         print("\n[TestAi04TouchedWithoutValue] 补出的日期")
         sentence = _PAST
@@ -124,11 +124,10 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
             assistant = _assistant(temp_dir)
             first = assistant.plan(_READY, response_style="raw", session_id="s-invented")
             opened = _plan(first)
-            portfolio = _inputs(opened, "qt.ai.hp.portfolio")
             kline = _inputs(opened, "qt.ai.data.kline")
             window = kernel_window()
-            holdings = list(portfolio.get("holdings") or [])
-            print(" before holdings:", holdings)
+            holdings = list(kline.get("shares") or [])
+            print(" before shares:", holdings)
             print(" before dates:", kline.get("start"), kline.get("end"), "kernel:", window)
             print(" before confirmable:", _confirmable(opened), "pending:", _pending(opened))
             self.assertTrue(_confirmable(opened))
@@ -195,15 +194,15 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
             self.assertEqual([item.get("name") for item in pending], [])
 
     def test_extra_holding_without_code_is_the_only_question(self) -> None:
-        """原来两项仍已确认。多出来的没有代码的一项单独出卡。"""
+        """原来两项仍已确认。多出来的、只写了裸 000001（没有后缀）的一项单独出卡；协议键本身不算提及。"""
 
         print("\n[TestAi04TouchedWithoutValue] 持有多一项")
         sentence = _BANK
         payload = {
-            "holdings": [
+            "shares": [
                 {"mention": "600519", "code": "600519.SH", "status": "confirmed"},
                 {"mention": "000858", "code": "000858.SZ", "status": "confirmed"},
-                {"mention": "兴业银行"},
+                {"mention": "000001"},
             ]
         }
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -213,10 +212,10 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
             assistant.apply_provider(provider)
             second = assistant.plan(sentence, response_style="raw", session_id="s-bank")
             plan = _plan(second)
-            holdings = list(_inputs(plan, "qt.ai.hp.portfolio").get("holdings") or [])
+            holdings = list(_inputs(plan, "qt.ai.data.kline").get("shares") or [])
             pending = _pending(plan)
             fill = _fill_prompt(provider)
-            print(" holdings:", holdings)
+            print(" shares items:", holdings)
             print(" fill:", fill)
             print(" confirmable:", _confirmable(plan))
             print(
@@ -231,13 +230,14 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
             self.assertIn("Revision: the change in this turn, when present.\n" + sentence, fill)
             self.assertEqual([item.get("code") for item in holdings[:2]], ["600519.SH", "000858.SZ"])
             self.assertTrue(all(item.get("status") == "confirmed" for item in holdings[:2]))
-            self.assertEqual(holdings[2].get("mention"), "兴业银行")
+            self.assertEqual(holdings[2].get("mention"), "000001")
             self.assertIn(holdings[2].get("code"), (None, ""))
             self.assertNotEqual(holdings[2].get("status"), "confirmed")
             self.assertFalse(_confirmable(plan))
             self.assertEqual(len(pending), 1)
             self.assertEqual(pending[0].get("index"), 2)
-            self.assertEqual(pending[0].get("mention"), "兴业银行")
+            self.assertEqual(pending[0].get("name"), "shares")
+            self.assertEqual(pending[0].get("mention"), "000001")
             self.assertNotIn("600519", str(pending[0].get("prompt") or ""))
             self.assertNotIn("000858", str(pending[0].get("prompt") or ""))
 

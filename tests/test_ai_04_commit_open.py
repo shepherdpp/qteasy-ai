@@ -29,7 +29,7 @@ class TestAi04CommitOpen(unittest.TestCase):
         self.registry = build_default_registry()
 
     def test_numeric_weights_gain_weighted_mode(self) -> None:
-        """组合步只有数字权重时，同一次写入 mode=weighted。"""
+        """原句写了数字权重（5:3:2）时，同一次写入 mode=weighted。"""
 
         print("\n[TestAi04CommitOpen] 开放图补 weighted")
         opened = [
@@ -62,12 +62,13 @@ class TestAi04CommitOpen(unittest.TestCase):
             ]
         )
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(
-            "000001.SZ 000002.SZ 000858.SZ 做一条组合",
+            "000001.SZ 000002.SZ 000858.SZ 按权重 5:3:2 做一条组合",
             mode="plan",
             forced_job="open",
         )
         print(" plan skills:", [step.skill_name for step in plan.steps])
         print(" plan mode:", plan.steps[1].inputs.get("mode"), plan.steps[1].inputs.get("weights"))
+        self.assertEqual(plan.steps[1].inputs.get("weights"), [5.0, 3.0, 2.0])
         self.assertEqual(plan.steps[1].inputs.get("mode"), "weighted")
         kinds, confirmable = _card_state(plan, self.registry)
         print(" cards:", kinds, "confirmable:", confirmable)
@@ -127,11 +128,15 @@ class TestAi04CommitOpen(unittest.TestCase):
         print(" skills:", [step.skill_name for step in plan.steps])
         print(" inputs:", [dict(step.inputs or {}) for step in plan.steps])
         self.assertEqual([step.skill_name for step in plan.steps], ["qt.ai.data.kline"])
-        shares = str(plan.steps[0].inputs.get("shares") or "")
+        shares = plan.steps[0].inputs.get("shares")
         print(" shares:", shares, "asset_type:", plan.steps[0].inputs.get("asset_type"))
-        self.assertEqual(shares, "510300.SH,510500.SH")
+        self.assertEqual(
+            [(item.get("code"), item.get("status")) for item in shares],
+            [("510300.SH", "confirmed"), ("510500.SH", "confirmed")],
+        )
         self.assertNotIn("asset_type", plan.steps[0].inputs)
-        self.assertNotIsInstance(plan.steps[0].inputs.get("shares"), list)
+        for item in shares:
+            self.assertNotIn("asset_type", item)
         missing = SkillRuntime().precheck(
             self.registry.get_metadata("qt.ai.data.kline"),
             dict(plan.steps[0].inputs or {}),
@@ -275,10 +280,20 @@ class TestAi04CommitOpen(unittest.TestCase):
         }
         print(" company skills:", [step.get("skill_name") for step in visible["steps"]])
         pending = _pending(refused)
-        print(" company error:", [(item.get("name"), item.get("error")) for item in pending])
+        print(" company prompt:", [(item.get("name"), item.get("prompt"), item.get("items")) for item in pending])
         self.assertIn("qt.ai.system.fallback", [step.get("skill_name") for step in visible["steps"]])
-        self.assertTrue(any("平安银行" in str(item.get("error") or "") for item in pending))
-        self.assertNotIn("平安银行", json.dumps(visible, ensure_ascii=False))
+        self.assertTrue(any("平安银行" in str(item.get("prompt") or "") for item in pending))
+        # 公司名只是一个未完成的项：没有代码，也不是 confirmed，不会进入可执行图。
+        company_items = [item for row in pending for item in (row.get("items") or [])]
+        self.assertEqual(
+            [(item.get("mention"), item.get("code"), item.get("status")) for item in company_items],
+            [("平安银行", "", "incomplete")],
+        )
+        accepted_kline = next(
+            (row.get("inputs") or {} for row in visible["accepted_steps"] if row.get("skill_name") == "qt.ai.data.kline"),
+            {},
+        )
+        self.assertNotIn("confirmed", [item.get("status") for item in accepted_kline.get("shares") or []])
         accepted = self._answer_open_code(query, compose, "600519", "open-code")
         steps = list(accepted.get("steps") or [])
         print(" digit skills:", [step.get("skill_name") for step in steps])
@@ -290,7 +305,10 @@ class TestAi04CommitOpen(unittest.TestCase):
             if isinstance(item, dict)
         ]
         print(" shares:", kline.get("shares"), "as_panel:", returns.get("as_panel"), "pending:", pending)
-        self.assertEqual(kline.get("shares"), "600519.SH")
+        self.assertEqual(
+            [(item.get("code"), item.get("status")) for item in kline.get("shares") or []],
+            [("600519.SH", "confirmed")],
+        )
         self.assertNotIn("asset_type", kline)
         self.assertTrue(returns.get("as_panel"))
         self.assertNotIn("as_panel", pending)

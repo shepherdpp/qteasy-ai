@@ -70,23 +70,23 @@ class TestAiPlannerE(unittest.TestCase):
         self.assertGreaterEqual(len(fake.prompts), 1)
 
     def test_open_drops_unknown_input_keys(self) -> None:
-        """schema：丢掉未知键。"""
+        """schema：丢掉未知键。代码写在原句里，shares 才进入可见计划；协议里的 strategy_id 不是用户提到。"""
 
         print("\n[TestAiPlannerE] drop unknown keys")
-        query = "xyzzy unmatched formula 12345"
+        query = "xyzzy unmatched formula 12345 000300.SH"
         fake = FakeLLMProvider(
             replies=[
                 json.dumps(
                     {
                         "steps": [
                             {
-                                "skill_name": "qt.ai.strategy_meta.get",
-                                "inputs": {"strategy_id": "macd", "invented_key": 1},
+                                "skill_name": "qt.ai.data.kline",
+                                "inputs": {"shares": "000300.SH", "invented_key": 1},
                             }
                         ]
                     }
                 ),
-                json.dumps({"strategy_id": "macd"}),
+                json.dumps({"shares": "000300.SH"}),
             ]
         )
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(
@@ -94,13 +94,16 @@ class TestAiPlannerE(unittest.TestCase):
             mode="plan",
             parsed=open_parsed(query),
         )
+        print(" skills:", [s.skill_name for s in plan.steps])
         print(" inputs:", plan.steps[0].inputs)
         print(" corrections:", plan.planner_trace.get("validator_trace", {}).get("corrections"))
-        self.assertEqual(plan.steps[0].inputs.get("strategy_id"), "macd")
+        self.assertEqual(plan.steps[0].skill_name, "qt.ai.data.kline")
+        shares = plan.steps[0].inputs.get("shares")
+        self.assertEqual([(item.get("code"), item.get("status")) for item in shares], [("000300.SH", "confirmed")])
         self.assertNotIn("invented_key", plan.steps[0].inputs)
 
     def test_data_read_job_routes(self) -> None:
-        """data.read Job 出三入口 skill。"""
+        """data.read Job 出三入口 skill；原句已写全 industry 与代码，直接是 static 步。"""
 
         print("\n[TestAiPlannerE] data.read")
         plan = Planner(self.registry, env_facts={}).build_plan(
@@ -108,36 +111,32 @@ class TestAiPlannerE(unittest.TestCase):
         )
         print(" skill:", plan.steps[0].skill_name, plan.steps[0].inputs)
         print(" intent:", plan.planner_trace.get("intent_job"))
-        accepted = (plan.assumptions or {}).get("accepted_steps") or []
-        print(" accepted:", accepted)
         self.assertEqual(plan.planner_trace.get("intent_job"), "data.read")
-        self.assertEqual(plan.steps[0].skill_name, "qt.ai.system.fallback")
-        self.assertEqual(plan.steps[0].inputs.get("reason"), "missing_required_slots")
-        self.assertEqual(plan.steps[0].inputs.get("missing_info"), "names|shares")
-        blob = str(accepted)
-        self.assertNotIn("industry", blob)
-        self.assertNotIn("000001.SZ", blob)
-        self.assertEqual([row.get("skill_name") for row in accepted], ["qt.ai.data.static"])
+        self.assertEqual([s.skill_name for s in plan.steps], ["qt.ai.data.static"])
+        self.assertEqual(plan.steps[0].inputs.get("names"), "industry")
+        self.assertIn("000001.SZ", str(plan.steps[0].inputs.get("shares")))
+        self.assertEqual((plan.assumptions or {}).get("intent_flags", {}).get("channel"), "static")
 
     def test_inverted_dates_clarify(self) -> None:
-        """倒置日期区间 → clarify，不得落到 summary 执行失败。"""
+        """倒置日期区间 → clarify（日期已写入，被判定为倒置），start/end 不进可执行计划。"""
 
         print("\n[TestAiPlannerE] inverted dates")
         asked = "summary 000300.SH from 20241231 to 20240101"
         plan = plan_job(self.registry, asked, "data.summary")
         print(" skill:", plan.steps[0].skill_name, plan.steps[0].inputs)
-        accepted = (plan.assumptions or {}).get("accepted_steps") or []
-        print(" accepted:", accepted)
-        self.assertEqual(plan.steps[0].skill_name, "qt.ai.system.fallback")
+        print(" steps:", [s.skill_name for s in plan.steps])
+        self.assertEqual([s.skill_name for s in plan.steps], ["qt.ai.system.fallback"])
         self.assertEqual(plan.steps[0].inputs.get("fallback_action"), "clarify_required")
-        self.assertEqual(plan.steps[0].inputs.get("reason"), "missing_required_slots")
-        blob = str(accepted)
-        self.assertNotIn("20241231", blob)
-        self.assertNotIn("20240101", blob)
-        self.assertNotIn("000300.SH", blob)
+        self.assertEqual(plan.steps[0].inputs.get("reason"), "invalid_date_range")
+        self.assertEqual(plan.steps[0].inputs.get("missing_info"), "valid_date_range")
+        executable = [s for s in plan.steps if s.skill_name != "qt.ai.system.fallback"]
+        self.assertEqual(executable, [])
+        for step in plan.steps:
+            self.assertNotIn("start", step.inputs)
+            self.assertNotIn("end", step.inputs)
 
     def test_invalid_freq_clarify(self) -> None:
-        """非法 freq → clarify。"""
+        """非法 freq → clarify freq；代码已在原句里写全，kline/describe/volatility 图保留在 accepted 里，freq 不写。"""
 
         print("\n[TestAiPlannerE] invalid freq")
         asked = "summary freq=not_a_freq 000300.SH"
@@ -147,12 +146,19 @@ class TestAiPlannerE(unittest.TestCase):
         print(" accepted:", accepted)
         self.assertEqual(plan.steps[0].skill_name, "qt.ai.system.fallback")
         self.assertEqual(plan.steps[0].inputs.get("reason"), "missing_required_slots")
+        self.assertEqual(plan.steps[0].inputs.get("missing_info"), "freq")
+        self.assertEqual(
+            [row.get("skill_name") for row in accepted],
+            ["qt.ai.data.kline", "qt.ai.hp.describe", "qt.ai.hp.volatility"],
+        )
         blob = str(accepted)
         self.assertNotIn("not_a_freq", blob)
-        self.assertNotIn("000300.SH", blob)
+        kline_inputs = accepted[0].get("inputs") or {}
+        self.assertEqual([item.get("code") for item in kline_inputs.get("shares") or []], ["000300.SH"])
+        self.assertNotIn("freq", kline_inputs)
 
     def test_mode_r_reference_gold_keeps_channel(self) -> None:
-        """Mode-R gold 句 cn_gdp 仍是 reference，不打进 history。"""
+        """Mode-R gold 句 cn_gdp 仍是 reference，不打进 history；句子已写全，直接是 reference 步。"""
 
         print("\n[TestAiPlannerE] mode-r cn_gdp channel")
         plan = Planner(self.registry, env_facts={}).build_plan(
@@ -162,14 +168,10 @@ class TestAiPlannerE(unittest.TestCase):
         inputs = plan.steps[0].inputs
         print(" skill:", plan.steps[0].skill_name)
         print(" inputs:", inputs)
-        accepted = (plan.assumptions or {}).get("accepted_steps") or []
-        print(" accepted:", accepted)
-        self.assertEqual(plan.steps[0].skill_name, "qt.ai.system.fallback")
-        self.assertEqual(plan.steps[0].inputs.get("reason"), "missing_required_slots")
-        self.assertEqual(plan.steps[0].inputs.get("missing_info"), "names")
-        self.assertEqual([row.get("skill_name") for row in accepted], ["qt.ai.data.reference"])
-        written = (accepted[0].get("inputs") or {}) if accepted else {}
-        self.assertNotIn("cn_gdp", str(written.get("names") or ""))
+        self.assertEqual([s.skill_name for s in plan.steps], ["qt.ai.data.reference"])
+        self.assertEqual(inputs.get("names"), "cn_gdp")
+        self.assertEqual((plan.assumptions or {}).get("intent_flags", {}).get("channel"), "reference")
+        self.assertNotIn("qt.ai.data.history", [s.skill_name for s in plan.steps])
 
     def test_provider_dtype_channel_persists_on_task(self) -> None:
         """有 Provider 时按 DataType 定 channel，并写入 task.flags，跟进不退回 history。"""
@@ -192,10 +194,10 @@ class TestAiPlannerE(unittest.TestCase):
             inputs = plan.steps[0].inputs
             print(" query:", query)
             print(" inputs:", inputs)
-            self.assertEqual(plan.steps[0].skill_name, "qt.ai.system.fallback")
+            self.assertEqual(plan.steps[0].skill_name, skill_name)
             self.assertEqual(plan.planner_trace.get("intent_job"), "data.read")
             self.assertEqual((plan.assumptions or {}).get("intent_flags", {}).get("channel"), channel)
-            self.assertIn(name_key, str(plan.steps[0].inputs.get("missing_info") or ""))
+            self.assertEqual(inputs.get(name_key), names)
             self.assertNotIn("get_reference_data", query)
             self.assertNotIn("get_static_data", query)
             self.assertNotIn("get_history_data", query)
@@ -211,12 +213,12 @@ class TestAiPlannerE(unittest.TestCase):
             )
             sid = "s-gdp"
             first = assistant.plan(asked, response_style="raw", session_id=sid)
-            read = [s for s in first["plan"]["steps"] if s["skill_name"] == "qt.ai.system.fallback"]
+            read = [s for s in first["plan"]["steps"] if s["skill_name"] == "qt.ai.data.reference"]
             state = SessionStore(store).load(sid)
             print(" first inputs:", read[0]["inputs"] if read else None)
             print(" task flags:", state.task.flags if state.task else None)
             self.assertTrue(read)
-            self.assertEqual(read[0]["inputs"].get("missing_info"), "names")
+            self.assertEqual(read[0]["inputs"].get("names"), "cn_gdp")
             self.assertEqual(state.task.flags.get("channel"), "reference")
 
             second = assistant.plan(
@@ -225,12 +227,13 @@ class TestAiPlannerE(unittest.TestCase):
                 session_id=sid,
                 patches={"end": "20240630"},
             )
-            read2 = [s for s in second["plan"]["steps"] if s["skill_name"] == "qt.ai.system.fallback"]
+            read2 = [s for s in second["plan"]["steps"] if s["skill_name"] == "qt.ai.data.reference"]
             print(" second inputs:", read2[0]["inputs"] if read2 else None)
             print(" second source:", second["plan"]["planner_trace"].get("source"))
             self.assertEqual(second["plan"]["planner_trace"].get("source"), "session")
             self.assertTrue(read2)
-            self.assertIn("names", str(read2[0]["inputs"].get("missing_info") or ""))
+            self.assertEqual(read2[0]["inputs"].get("names"), "cn_gdp")
+            self.assertNotIn("qt.ai.data.history", [s["skill_name"] for s in second["plan"]["steps"]])
 
 
 if __name__ == "__main__":

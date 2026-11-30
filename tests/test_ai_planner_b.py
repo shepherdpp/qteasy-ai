@@ -47,11 +47,11 @@ class TestAiPlannerB(unittest.TestCase):
         print(" assumptions:", plan.assumptions)
         accepted = (plan.assumptions or {}).get("accepted_steps") or []
         print(" accepted:", accepted)
-        self.assertEqual(names, ["qt.ai.system.fallback"])
-        self.assertEqual(plan.steps[0].inputs.get("reason"), "missing_required_slots")
-        self.assertEqual(plan.steps[0].inputs.get("missing_info"), "start|end")
-        self.assertNotIn("20180101", json.dumps(accepted, ensure_ascii=False))
-        self.assertNotIn("20231231", json.dumps(accepted, ensure_ascii=False))
+        self.assertEqual(names, ["qt.ai.data.refill_basic_equity_and_index"])
+        self.assertEqual(plan.steps[0].inputs.get("start"), "20180101")
+        self.assertEqual(plan.steps[0].inputs.get("end"), "20231231")
+        self.assertEqual(accepted, [])
+        self.assertEqual(plan.execution_mode, "dry_run")
 
     def test_download_prepends_tushare_when_token_missing(self) -> None:
         """env_facts.tushare.token_present is False 时前置 check_tushare。"""
@@ -180,10 +180,10 @@ class TestAiPlannerB(unittest.TestCase):
             self.assertEqual(payload["execution"]["status"], "dry_run")
             self.assertEqual(payload["execution"]["steps"], [])
             self.assertEqual(payload["plan"]["execution_mode"], "dry_run")
-            self.assertEqual(payload["plan"]["steps"][0]["skill_name"], "qt.ai.system.fallback")
-            self.assertEqual(payload["plan"]["steps"][0]["inputs"].get("missing_info"), "start|end")
-            accepted = (payload["plan"].get("assumptions") or {}).get("accepted_steps") or []
-            self.assertNotIn("20180101", json.dumps(accepted, ensure_ascii=False))
+            step = payload["plan"]["steps"][0]
+            self.assertEqual(step["skill_name"], "qt.ai.data.refill_basic_equity_and_index")
+            self.assertEqual(step["inputs"].get("start"), "20180101")
+            self.assertEqual(step["inputs"].get("end"), "20231231")
 
 
 if __name__ == "__main__":

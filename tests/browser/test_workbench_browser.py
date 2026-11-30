@@ -48,19 +48,28 @@ class TestWorkbenchBrowser(WorkbenchBrowserCase):
         if submit:
             box.press(submit)
 
-    def _wait_macd_plan(self) -> None:
-        """等改写后的 plan 卡出现，而不是气泡先被本地改掉的那一帧。"""
+    def _wait_rewritten_plan(self, ready: bool = True) -> None:
+        """等改写后的 plan 卡出现，而不是气泡先被本地改掉的那一帧。
+
+        ``ready=True``：句子已经写全，等可确认的计划卡（有 Confirm，没有澄清表单）。
+        ``ready=False``：句子缺槽，等澄清表单（没有 Confirm）。
+        """
 
         self.page.wait_for_function(
-            """() => {
+            """(ready) => {
               const elapsed = document.querySelector('#busy-elapsed');
               if (elapsed && elapsed.textContent.includes('Planning')) return false;
               const clarify = document.querySelector('[data-testid="clarification-form"]');
-              if (!clarify) return false;
-              if (document.querySelector('#btn-confirm')) return false;
+              const confirm = document.querySelector('#btn-confirm');
+              if (ready) {
+                if (clarify || !confirm) return false;
+              } else {
+                if (!clarify || confirm) return false;
+              }
               const nodes = [...document.querySelectorAll('.bubble-text')].map((n) => n.textContent || '');
               return nodes.some((t) => t.includes('000300.SH')) && !nodes.some((t) => t.includes('list built-in'));
             }""",
+            arg=ready,
             timeout=_PLAN_TIMEOUT_MS,
         )
 
@@ -232,12 +241,13 @@ class TestWorkbenchBrowser(WorkbenchBrowserCase):
         self.dialogs.clear()
         self.page.fill("#rewind-text", "kline summary of 000300.SH")
         self.page.click("#btn-rewind-submit")
-        self._wait_macd_plan()
+        # 句子里已经写了代码，计划卡可直接确认，不再出澄清表单。
+        self._wait_rewritten_plan(ready=True)
         print(" dialogs:", self.dialogs)
         print(" bubbles:", self.page.locator(".bubble-text").all_inner_texts())
         self.assertEqual(self.dialogs, [])
-        self.assertTrue(self.page.locator('[data-testid="clarification-form"]').is_visible())
-        self.assertEqual(self.page.locator("#btn-confirm").count(), 0)
+        self.assertEqual(self.page.locator('[data-testid="clarification-form"]').count(), 0)
+        self.assertTrue(self.page.locator("#btn-confirm").is_visible())
 
     def test_edit_cancel_keeps_original_text(self) -> None:
         """改字后点 Cancel，气泡仍是原句。"""
@@ -273,14 +283,15 @@ class TestWorkbenchBrowser(WorkbenchBrowserCase):
         self.dialogs.clear()
         self.page.fill("#rewind-text", "kline summary of 000300.SH")
         self.page.click("#btn-rewind-submit")
-        self._wait_macd_plan()
+        # 句子里已经写了代码，改写后的计划可直接确认。旧句的结果和计划卡已丢弃。
+        self._wait_rewritten_plan(ready=True)
         chat = self.page.locator("#chat-log").inner_text()
         print(" dialogs:", self.dialogs)
         print(" chat head:", chat[:300])
         self.assertEqual(self.dialogs, [])
-        self.assertTrue(self.page.locator('[data-testid="clarification-form"]').is_visible())
-        self.assertNotIn("Plan ready", chat)
-        self.assertEqual(self.page.locator("#btn-confirm").count(), 0)
+        self.assertEqual(self.page.locator('[data-testid="clarification-form"]').count(), 0)
+        self.assertTrue(self.page.locator("#btn-confirm").is_visible())
+        self.assertEqual(self.page.locator("#chat-log .msg-role", has_text="Result").count(), 0)
         self.assertNotIn("list built-in strategies", chat)
 
     def test_cancel_plan_does_not_run(self) -> None:

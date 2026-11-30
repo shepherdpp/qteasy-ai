@@ -9,7 +9,6 @@
 # and env_facts gate
 # ======================================
 
-import json
 import tempfile
 import unittest
 
@@ -60,15 +59,13 @@ class TestAiPlannerB0(unittest.TestCase):
         print(" line skills:", [step.skill_name for step in line.steps])
         print(" legacy line:", [step.skill_name for step in legacy_line], [step.inputs for step in legacy_line])
 
-        candle_accepted = json.dumps(candle.assumptions.get("accepted_steps") or [], ensure_ascii=False)
-        line_accepted = json.dumps(line.assumptions.get("accepted_steps") or [], ensure_ascii=False)
-        print(" candle accepted:", candle_accepted)
-        print(" line accepted:", line_accepted)
-        self.assertEqual([step.skill_name for step in candle.steps], ["qt.ai.system.fallback"])
-        self.assertEqual(candle.steps[0].inputs.get("missing_info"), "shares")
-        self.assertNotIn("000300.SH", candle_accepted)
+        print(" line inputs:", [step.inputs for step in line.steps])
+        self.assertEqual([step.skill_name for step in candle.steps], ["qt.ai.data.kline", "qt.ai.hp.plot"])
+        self.assertEqual([step.depends_on for step in candle.steps], [[], ["step_1"]])
+        self.assertEqual([item.get("code") for item in candle.steps[0].inputs.get("shares") or []], ["000300.SH"])
+        self.assertTrue(all("plot_type" not in step.inputs for step in candle.steps))
         self.assertEqual([step.skill_name for step in line.steps], ["qt.ai.system.fallback"])
-        self.assertNotIn("000300.SH", line_accepted)
+        self.assertEqual(line.steps[0].inputs.get("reason"), "intent_unconfirmed")
         self.assertEqual(
             [step.skill_name for step in legacy_candle],
             ["qt.ai.data.kline", "qt.ai.hp.plot"],
@@ -89,11 +86,11 @@ class TestAiPlannerB0(unittest.TestCase):
         shares = plan.steps[0].inputs.get("shares")
         print(" skills:", skill_names)
         print(" shares:", shares)
-        accepted = json.dumps(plan.assumptions.get("accepted_steps") or [], ensure_ascii=False)
-        print(" accepted:", accepted)
-        self.assertEqual(skill_names, ["qt.ai.system.fallback"])
-        self.assertEqual(plan.steps[0].inputs.get("missing_info"), "shares")
-        self.assertNotIn("000300.SH", accepted)
+        self.assertEqual(skill_names, ["qt.ai.data.kline", "qt.ai.hp.describe", "qt.ai.hp.volatility"])
+        self.assertEqual([step.depends_on for step in plan.steps], [[], ["step_1"], ["step_1"]])
+        self.assertEqual([item.get("code") for item in shares], ["000300.SH"])
+        self.assertNotIn("qt.ai.data.export", skill_names)
+        self.assertNotIn("qt.ai.hp.plot", skill_names)
 
     def test_empty_env_facts_summary_has_no_table_gate(self) -> None:
         """空 env_facts 时 summary 不前置 overview。"""
@@ -103,12 +100,8 @@ class TestAiPlannerB0(unittest.TestCase):
         plan = planner.build_plan("kline summary of 000300.SH", mode="plan")
         skill_names = [step.skill_name for step in plan.steps]
         print(" skills:", skill_names)
-        accepted = json.dumps(plan.assumptions.get("accepted_steps") or [], ensure_ascii=False)
-        print(" accepted:", accepted)
-        self.assertEqual(skill_names, ["qt.ai.system.fallback"])
-        self.assertEqual(plan.steps[0].inputs.get("missing_info"), "shares")
-        self.assertNotIn("000300.SH", accepted)
-        self.assertNotIn("20240101", accepted)
+        self.assertEqual(skill_names, ["qt.ai.data.kline", "qt.ai.hp.describe", "qt.ai.hp.volatility"])
+        self.assertEqual([item.get("code") for item in plan.steps[0].inputs.get("shares") or []], ["000300.SH"])
         self.assertNotIn("qt.ai.env.overview_tables", skill_names)
 
     def test_missing_table_gate_prepends_overview(self) -> None:
@@ -125,12 +118,12 @@ class TestAiPlannerB0(unittest.TestCase):
         plan = planner.build_plan("kline summary of 000300.SH", mode="plan")
         skill_names = [step.skill_name for step in plan.steps]
         print(" skills:", skill_names)
-        accepted = json.dumps(plan.assumptions.get("accepted_steps") or [], ensure_ascii=False)
-        print(" accepted:", accepted)
-        self.assertEqual(skill_names, ["qt.ai.system.fallback"])
-        self.assertEqual(plan.steps[0].inputs.get("missing_info"), "shares")
-        self.assertNotIn("000300.SH", accepted)
-        self.assertNotIn("qt.ai.env.overview_tables", skill_names)
+        self.assertEqual(
+            skill_names,
+            ["qt.ai.env.overview_tables", "qt.ai.data.kline", "qt.ai.hp.describe", "qt.ai.hp.volatility"],
+        )
+        self.assertEqual(plan.steps[0].step_id, "step_gate")
+        self.assertEqual([item.get("code") for item in plan.steps[1].inputs.get("shares") or []], ["000300.SH"])
 
     def test_run_merges_env_facts_after_guide_execute(self) -> None:
         """execute 成功后 Assistant 将 guide 探针 merge 进 env_facts。"""

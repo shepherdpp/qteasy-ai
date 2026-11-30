@@ -215,7 +215,10 @@ class TestAiUnresolvedRecovery(unittest.TestCase):
             self.assertEqual(len(allowed), 1)
             self.assertFalse(fake.prompts[-1].startswith("Official jobs:"))
             self.assertNotIn("unresolved_intent", after.task.slots)
-            self.assertEqual(plan["steps"][0]["inputs"].get("shares"), "000300.SH")
+            self.assertEqual(
+                [(item.get("code"), item.get("status")) for item in plan["steps"][0]["inputs"].get("shares") or []],
+                [("000300.SH", "confirmed")],
+            )
 
     def test_compose_open_too_many_steps_stays_a_reason_card(self) -> None:
         """强制 open 后步数超限，仍是 open_* 说明，没有恢复卡。"""
@@ -426,7 +429,8 @@ class TestAiUnresolvedRecovery(unittest.TestCase):
         """开放图缺列名时，控件提交列名恢复原图，不再分类。空窗口不出日期卡，两端写入内核窗口。"""
 
         print("\n[TestAiUnresolvedRecovery] 开放图补列名后恢复原图")
-        query = "取 000300.SH 的 close，算收益，再出一页图"
+        # 原句不写列名：写了 close 就会照句写入，开放图便不缺列名。
+        query = "取 000300.SH 的行情，算收益，再出一页图"
         rough = [
             {
                 "skill_name": "qt.ai.data.history",

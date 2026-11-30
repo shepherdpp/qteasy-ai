@@ -185,7 +185,10 @@ class TestAi04A5OpenEdges(unittest.TestCase):
             ["qt.ai.data.kline", "qt.ai.hp.returns", "qt.ai.hp.plot"],
         )
         self.assertEqual(depends, [[], ["step_1"], ["step_2"]])
-        self.assertEqual(plan.steps[0].inputs.get("shares"), "000300.SH")
+        self.assertEqual(
+            [(item.get("code"), item.get("status")) for item in plan.steps[0].inputs.get("shares") or []],
+            [("000300.SH", "confirmed")],
+        )
         plot = plan.steps[2]
         effects = {
             "filesystem_write": bool(plot.side_effects.filesystem_write),

@@ -87,6 +87,12 @@ def _pending_names(plan):
     return [str(item.get("name") or "") for item in (card.get("pending") or []) if isinstance(item, dict)]
 
 
+def _share_items(inputs):
+    """持有项列表里的 (代码, 状态)。"""
+
+    return [(item.get("code"), item.get("status")) for item in (inputs.get("shares") or [])]
+
+
 def _executable(plan) -> bool:
     """可见步骤里没有澄清 fallback。"""
 
@@ -102,33 +108,34 @@ class TestAi04CommitExclusive(unittest.TestCase):
         print("\n[TestAi04CommitExclusive] 等权金句一次启发式")
         query = "600519 和 000858 做一条等权组合"
         plan, _provider = _plan(query)
-        shares = str(_inputs(plan, "qt.ai.data.kline").get("shares") or "")
+        shares = _inputs(plan, "qt.ai.data.kline").get("shares")
         mode = _inputs(plan, "qt.ai.hp.portfolio").get("mode")
         print(" skills:", _skills(plan))
         print(" shares:", shares, "mode:", mode)
-        self.assertEqual(shares, "600519.SH,000858.SZ")
+        self.assertEqual(_share_items(_inputs(plan, "qt.ai.data.kline")), [("600519.SH", "confirmed"), ("000858.SZ", "confirmed")])
         self.assertEqual(mode, "equal")
         self.assertEqual(_skills(plan), ["qt.ai.data.kline", "qt.ai.hp.portfolio", "qt.ai.hp.normalize", "qt.ai.hp.plot"])
 
     def test_model_partial_protocol_drops_prewrite_shares(self) -> None:
-        """协议只给频率和权重时，预写的代码不留下。"""
+        """协议只给频率时，原句里写出的代码和等权仍照句子写入；协议没写不抹掉句子的值。"""
 
-        print("\n[TestAi04CommitExclusive] 协议漏写代码则不留预写")
+        print("\n[TestAi04CommitExclusive] 协议只给频率，句子里的代码仍写入")
         query = "600519 和 000858 做一条等权组合"
         plan, provider = _plan(
             query,
             [
                 json.dumps({"job": "research.hold_compare"}),
-                json.dumps({"freq": "d", "mode": "equal", "weights": []}),
+                json.dumps({"freq": "d"}),
             ],
         )
         prompts = provider.prompts if provider is not None else []
         print(" prompts:", [item[:80] for item in prompts])
+        print(" skills:", _skills(plan))
         print(" blob:", _blob(plan))
         self.assertTrue(any("Slot protocol" in item for item in prompts))
-        self.assertNotIn("600519.SH", _blob(plan))
-        self.assertNotIn("000858.SZ", _blob(plan))
-        self.assertFalse(_executable(plan))
+        self.assertEqual(_share_items(_inputs(plan, "qt.ai.data.kline")), [("600519.SH", "confirmed"), ("000858.SZ", "confirmed")])
+        self.assertEqual(_inputs(plan, "qt.ai.hp.portfolio").get("mode"), "equal")
+        self.assertTrue(_executable(plan))
 
     def test_negated_equal_stays_unfinished(self) -> None:
         """不要等权不写成 mode=equal。"""
@@ -162,14 +169,14 @@ class TestAi04CommitExclusive(unittest.TestCase):
         sh_plan, _provider = _plan("000001.SH 和 600519 做一条等权组合")
         both, _provider = _plan("000001.SZ 和 000300.SH 做一条等权组合")
         sh_shares = str(_snap_inputs(sh_plan, "qt.ai.data.kline").get("shares") or "")
-        both_shares = str(_snap_inputs(both, "qt.ai.data.kline").get("shares") or "")
-        print(" sh:", sh_shares, "both:", both_shares)
+        both_items = _share_items(_snap_inputs(both, "qt.ai.data.kline"))
+        print(" sh:", sh_shares, "both:", both_items)
         self.assertNotIn("000001.SH", sh_shares)
         self.assertNotIn("600519", sh_shares)
-        self.assertNotIn("000001.SZ", both_shares)
-        self.assertNotIn("000300.SH", both_shares)
         self.assertFalse(_executable(sh_plan))
-        self.assertFalse(_executable(both))
+        self.assertEqual(both_items, [("000001.SZ", "confirmed"), ("000300.SH", "confirmed")])
+        self.assertEqual(_skills(both), ["qt.ai.data.kline", "qt.ai.hp.portfolio", "qt.ai.hp.normalize", "qt.ai.hp.plot"])
+        self.assertTrue(_executable(both))
 
     def test_prefix_conflict_is_unfinished(self) -> None:
         """后缀和前缀表不一致时整格未完成。这两只代码只是例子。"""
@@ -260,7 +267,7 @@ class TestAi04CommitExclusive(unittest.TestCase):
         self.assertNotIn('"mode": "equal"', blob)
 
     def test_history_one_date_and_example_is_not_a_value(self) -> None:
-        """历史窗口只交开始日。协议抄来的结束日例子不留下。"""
+        """句子里的开始日写入；没写的结束日取内核窗口，协议抄来的例子不留下。"""
 
         print("\n[TestAi04CommitExclusive] 历史日期")
         plain, _provider = _plan("读取历史 close 000300.SH 20240315")
@@ -268,13 +275,13 @@ class TestAi04CommitExclusive(unittest.TestCase):
         from qteasy_ai.slot_graph import kernel_window
         window = kernel_window()
         defaults = (plain.assumptions or {}).get("slot_defaults") or {}
-        accepted = json.dumps((plain.assumptions or {}).get("accepted_steps") or [], ensure_ascii=False)
-        print(" plain history:", history, "kernel:", window, "defaults:", defaults, "accepted:", accepted)
-        self.assertNotIn("20240315", accepted)
-        self.assertNotIn("20231231", accepted)
-        for date in (history.get("start"), history.get("end")):
-            if date:
-                self.assertIn(date, {window["start"], window["end"]})
+        print(" plain history:", history, "kernel:", window, "defaults:", defaults)
+        self.assertEqual(history.get("start"), "20240315")
+        self.assertEqual(history.get("end"), window["end"])
+        self.assertNotIn("start", defaults)
+        self.assertIn("end", defaults)
+        self.assertNotIn("20231231", _blob(plain))
+        # 句子没有日期，协议里的日期不是用户提到：不写，两端取内核窗口。
         modeled, _provider = _plan(
             "读取历史 close 000300.SH",
             [
@@ -282,19 +289,23 @@ class TestAi04CommitExclusive(unittest.TestCase):
                 json.dumps({"start": "20240315", "end": "20251231", "htype_names": "close", "shares": "000300.SH"}),
             ],
         )
-        modeled_inputs = _snap_inputs(modeled, "qt.ai.data.history") or _inputs(modeled, "qt.ai.data.history")
+        modeled_inputs = _inputs(modeled, "qt.ai.data.history")
         modeled_defaults = (modeled.assumptions or {}).get("slot_defaults") or {}
-        print(" modeled:", modeled_inputs, "defaults:", modeled_defaults, _blob(modeled))
-        self.assertIn(modeled_inputs.get("start"), (None, ""))
-        self.assertIn(modeled_inputs.get("end"), (None, ""))
-        self.assertNotIn("20251231", json.dumps((modeled.assumptions or {}).get("accepted_steps") or [], ensure_ascii=False))
-        self.assertNotIn("20240315", json.dumps((modeled.assumptions or {}).get("accepted_steps") or [], ensure_ascii=False))
-        self.assertFalse(_executable(modeled))
+        print(" modeled:", modeled_inputs, "defaults:", modeled_defaults)
+        self.assertEqual(modeled_inputs.get("start"), window["start"])
+        self.assertEqual(modeled_inputs.get("end"), window["end"])
+        self.assertNotIn("20251231", _blob(modeled))
+        self.assertNotIn("20240315", _blob(modeled))
+        self.assertEqual(modeled_inputs.get("htype_names"), "close")
+        self.assertEqual(_share_items(modeled_inputs), [("000300.SH", "confirmed")])
+        self.assertTrue(_executable(modeled))
 
     def test_omitted_htype_is_not_filled_by_heuristic(self) -> None:
-        """有模型时协议没写 htype，启发式不能从 close 再补上。"""
+        """协议没写 htype，句子写了 close：htype_names 来自句子；协议里的开始日不写。"""
 
-        print("\n[TestAi04CommitExclusive] 协议漏写 htype")
+        print("\n[TestAi04CommitExclusive] 协议漏写 htype，句子里有 close")
+        from qteasy_ai.slot_graph import kernel_window
+        window = kernel_window()
         plan, provider = _plan(
             "读取历史 close 000300.SH",
             [
@@ -302,13 +313,14 @@ class TestAi04CommitExclusive(unittest.TestCase):
                 json.dumps({"start": "20240315", "shares": "000300.SH"}),
             ],
         )
-        history = _snap_inputs(plan, "qt.ai.data.history")
+        history = _inputs(plan, "qt.ai.data.history")
         print(" prompts:", [item[:80] for item in provider.prompts])
         print(" history:", history, "blob:", _blob(plan))
         fill_prompts = [item for item in provider.prompts if item.startswith("Slot protocol.")]
         self.assertTrue(fill_prompts)
         self.assertTrue(all("htype_names" in item for item in fill_prompts))
-        self.assertIn(history.get("htype_names"), (None, ""))
+        self.assertEqual(history.get("htype_names"), "close")
+        self.assertEqual(history.get("start"), window["start"])
         self.assertNotIn("20240315", _blob(plan))
 
     def test_illegal_protocol_does_not_call_heuristic(self) -> None:
@@ -331,7 +343,7 @@ class TestAi04CommitExclusive(unittest.TestCase):
         self.assertFalse(_executable(plan))
 
     def test_end_year_is_filled_not_preconfirmed(self) -> None:
-        """到某年只写结束日，且新任务不把日期标成已确认。"""
+        """到某年只写结束日（该年年末），开始日取内核窗口；新任务不把日期标成已确认。"""
 
         print("\n[TestAi04CommitExclusive] 到某年只写结束日")
         from qteasy_ai.session_gate import new_task_patches
@@ -346,11 +358,10 @@ class TestAi04CommitExclusive(unittest.TestCase):
         print(" history:", history, "kernel:", window, "defaults:", defaults)
         self.assertNotIn("start", patches)
         self.assertNotIn("end", patches)
-        self.assertNotIn("20231231", _blob(plan))
-        self.assertNotEqual(history.get("end"), "20231231")
-        for date in (history.get("start"), history.get("end")):
-            if date:
-                self.assertIn(date, {window["start"], window["end"]})
+        self.assertEqual(history.get("end"), "20231231")
+        self.assertEqual(history.get("start"), window["start"])
+        self.assertNotIn("end", defaults)
+        self.assertIn("start", defaults)
 
     def test_recipe_calls_stay_in_source(self) -> None:
         """持有对比菜谱不再预写代码，也不再调用提交和市场抽取。"""

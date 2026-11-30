@@ -316,8 +316,17 @@ class TestAi04SplitQuestion(unittest.TestCase):
             print(" first job:", (plan.get("planner_trace") or {}).get("intent_job"))
             print(" first visible:", skills)
             self.assertIn("qt.ai.hp.cum_return", graph)
-            self.assertEqual(skills, ["qt.ai.system.fallback"])
-            self.assertIn("holdings", pending)
+            # 句子已写全代码、等权和累计：首个计划就是可确认的累计收益图。
+            self.assertEqual(skills, ["qt.ai.data.kline", "qt.ai.hp.portfolio", "qt.ai.hp.cum_return", "qt.ai.hp.plot"])
+            self.assertEqual(pending, [])
+            kline_inputs = next(
+                (step.get("inputs") or {} for step in plan.get("steps") or [] if step.get("skill_name") == "qt.ai.data.kline"),
+                {},
+            )
+            self.assertEqual(
+                [(item.get("code"), item.get("status")) for item in kline_inputs.get("shares") or []],
+                [("600519.SH", "confirmed"), ("000858.SZ", "confirmed")],
+            )
             state = assistant.session_store.load("s-rev")
             before = _confirmed(state)
             print(" slots before:", before)

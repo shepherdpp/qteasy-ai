@@ -127,8 +127,10 @@ class TestAiWorkbenchHttp(unittest.TestCase):
             print(" skills:", skills)
             self.assertEqual((body.get("execution") or {}).get("status"), "dry_run")
             self.assertEqual((body.get("execution") or {}).get("steps") or [], [])
-            self.assertNotIn("qt.ai.data.refill_basic_equity_and_index", skills)
-            self.assertIsNone(body.get("error"))
+            self.assertEqual(skills, [])
+            self.assertEqual((body.get("error") or {}).get("code"), "ALLOW_GATE_BLOCKED")
+            self.assertIn("qt.ai.data.refill_basic_equity_and_index", str((body.get("error") or {}).get("message")))
+            self.assertRegex(str((body.get("error") or {}).get("message") or ""), r"[A-Za-z]")
 
     def test_missing_and_unknown_plan_id(self) -> None:
         """缺 plan_id / 未知 id → 4xx 英文，不改走 query run。"""
@@ -1056,7 +1058,9 @@ class TestAiWorkbenchHttp(unittest.TestCase):
             plan_id = (body1.get("plan_card") or {}).get("plan_id")
             session = asst.session_store.load(sid)
             users_before = [row for row in session.messages if row.get("kind") == "user_text"]
+            readies_before = [row for row in session.messages if row.get("kind") == "plan_ready"]
             print(" first status:", first.status_code)
+            print(" plan_ready before:", len(readies_before))
             print(" first plan_id:", plan_id)
             print(" users before:", [row.get("text") for row in users_before])
             self.assertEqual(first.status_code, 200)
@@ -1081,7 +1085,7 @@ class TestAiWorkbenchHttp(unittest.TestCase):
             self.assertEqual(patched.status_code, 200)
             self.assertEqual((body2.get("plan_card") or {}).get("plan_id"), plan_id)
             self.assertEqual(len(users_after), len(users_before))
-            self.assertEqual(len(readies), 0)
+            self.assertEqual(len(readies), len(readies_before))
             self.assertEqual(str(start), "20200101")
             self.assertTrue(any("Plan revised" in str(row.get("text") or "") for row in notices))
             self.assertTrue(any((row.get("payload") or {}).get("patches") for row in notices))

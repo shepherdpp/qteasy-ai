@@ -95,9 +95,14 @@ class TestAiResearchFactorIcSkill(unittest.TestCase):
 
         self.assertNotIn("shares", market)
         self.assertFalse(result["ok"])
-        self.assertEqual(result["error"]["code"], "FACTOR_IC_SUMMARY_FAILED")
-        self.assertIn("at least two symbols", message)
-        self.assertIn("date range", message)
+        # 必填已移到 schema：缺 shares/start/end 在预检拦下，英文消息说明缺少必填输入并列出缺的字段。
+        self.assertEqual(result["error"]["code"], "SKILL_PRECHECK_FAILED")
+        missing = (result["error"].get("details") or {}).get("missing_fields") or []
+        print(" missing fields:", missing)
+        self.assertIn("Missing required skill inputs", message)
+        for name in ("shares", "start", "end"):
+            self.assertIn(name, missing)
+        self.assertRegex(message, r"[A-Za-z]")
         self.assertNotIn("panel_builder", message)
         self.assertNotIn("skill injection", message)
         self.assertNotIn("clarification", result)

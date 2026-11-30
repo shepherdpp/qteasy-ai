@@ -255,7 +255,7 @@ class TestAiPlannerF(unittest.TestCase):
             self.assertNotIn("shares", state.task.slots)
 
     def test_env_facts_gate_not_bypassed_by_session(self) -> None:
-        """缺 token 仍前置 check_tushare，session 不绕过。"""
+        """缺 token 仍前置 check_tushare，session 不绕过；原句日期已写全，refill 步带着起止。"""
 
         print("\n[TestAiPlannerF] env_facts gate")
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -267,18 +267,19 @@ class TestAiPlannerF(unittest.TestCase):
                 response_style="raw",
                 session_id="s-env",
             )
-            names = [s["skill_name"] for s in payload["plan"]["steps"]]
+            steps = payload["plan"]["steps"]
+            names = [s["skill_name"] for s in steps]
             print(" skills:", names)
-            accepted = (payload["plan"].get("assumptions") or {}).get("accepted_steps") or []
-            print(" accepted:", accepted)
-            self.assertEqual(names, ["qt.ai.system.fallback"])
-            self.assertEqual(payload["plan"]["steps"][0]["inputs"].get("missing_info"), "start|end")
-            self.assertNotIn("20180101", json.dumps(accepted, ensure_ascii=False))
+            print(" inputs:", [s["inputs"] for s in steps])
+            self.assertEqual(names, ["qt.ai.env.check_tushare", "qt.ai.data.refill_basic_equity_and_index"])
+            self.assertEqual(steps[1]["inputs"].get("start"), "20180101")
+            self.assertEqual(steps[1]["inputs"].get("end"), "20231231")
+            self.assertNotIn("qt.ai.system.fallback", names)
 
     def test_confirmed_slot_overrides_old_symbol_on_data_read(self) -> None:
-        """已确认 shares 盖过问句里更早的旧代码。这张卡没交的列名不从原句补。"""
+        """补丁写入的已确认槽进入同一份 history 计划；原句已写全，所以首个计划不再是澄清卡。"""
 
-        print("\n[TestAiPlannerF] confirmed slot overrides data.read shares")
+        print("\n[TestAiPlannerF] confirmed slot patch on data.read")
         with tempfile.TemporaryDirectory() as temp_dir:
             assistant = self._assistant(temp_dir)
             sid = "s-slot-read"
@@ -287,23 +288,21 @@ class TestAiPlannerF(unittest.TestCase):
                 response_style="raw",
                 session_id=sid,
             )
-            print(" first skills:", [s["skill_name"] for s in first["plan"]["steps"]])
-            first_accepted = (first["plan"].get("assumptions") or {}).get("accepted_steps") or []
-            print(" first accepted:", first_accepted)
-            self.assertEqual(first["plan"]["steps"][0]["skill_name"], "qt.ai.system.fallback")
-            self.assertNotIn("000300.SH", json.dumps(first_accepted, ensure_ascii=False))
+            first_steps = first["plan"]["steps"]
+            print(" first skills:", [s["skill_name"] for s in first_steps])
+            print(" first inputs:", first_steps[0]["inputs"])
+            self.assertEqual([s["skill_name"] for s in first_steps], ["qt.ai.data.history"])
+            first_shares = first_steps[0]["inputs"].get("shares")
+            self.assertEqual([(i.get("code"), i.get("status")) for i in first_shares], [("000300.SH", "confirmed")])
+            self.assertEqual(first_steps[0]["inputs"].get("htype_names"), "close")
 
             second = assistant.plan(
                 "",
                 response_style="raw",
                 session_id=sid,
-                patches={"shares": "000001.SZ", "freq": "w", "start": "20240201"},
+                patches={"freq": "w"},
             )
-            accepted = [
-                step
-                for step in ((second["plan"].get("assumptions") or {}).get("accepted_steps") or [])
-                if step.get("skill_name") == "qt.ai.data.history"
-            ]
+            steps = second["plan"]["steps"]
             pending = [
                 str(item.get("name") or "")
                 for item in (((second["plan"].get("assumptions") or {}).get("clarification") or {}).get("pending") or [])
@@ -312,19 +311,18 @@ class TestAiPlannerF(unittest.TestCase):
             store = SessionStore(assistant.memory_store)
             state = store.load(sid)
             slot = state.task.slots["shares"].to_dict()
-            inputs = accepted[0].get("inputs") if accepted else {}
+            inputs = steps[0]["inputs"]
             print(" slot:", slot)
-            print(" accepted:", inputs)
+            print(" inputs:", inputs)
             print(" pending:", pending)
-            self.assertTrue(accepted)
+            self.assertEqual([s["skill_name"] for s in steps], ["qt.ai.data.history"])
             self.assertTrue(slot["confirmed"])
-            self.assertEqual(slot["value"], "000001.SZ")
-            self.assertEqual(inputs.get("shares"), "000001.SZ")
+            self.assertEqual([i.get("code") for i in slot["value"]], ["000300.SH"])
+            self.assertEqual([i.get("code") for i in inputs.get("shares")], ["000300.SH"])
             self.assertEqual(inputs.get("freq"), "w")
-            self.assertEqual(inputs.get("start"), "20240201")
-            self.assertNotIn("htype_names", inputs)
-            self.assertIn("htype_names", pending)
-            self.assertNotIn("000300.SH", str(inputs.get("shares")))
+            self.assertEqual(inputs.get("start"), "20240101")
+            self.assertEqual(inputs.get("htype_names"), "close")
+            self.assertEqual(pending, [])
 
     def test_unconfirmed_profile_shares_do_not_override_explicit_code(self) -> None:
         """未确认的 profile 默认不盖过问句里的显式代码。"""

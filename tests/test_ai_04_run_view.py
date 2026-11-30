@@ -123,15 +123,16 @@ class TestAi04RunView(unittest.TestCase):
         self.assertEqual(card_steps[0]["artifacts"][0]["title"], "qt.ai.strategy_meta.list")
 
     def test_failed_strategy_keeps_error_when_debug_is_off(self) -> None:
-        """未知策略 id 执行失败。关掉调试仍能看见错误原文。"""
+        """协议里的 strategy_id 不是用户提到：计划停在澄清，没有已执行的错误步骤；关掉调试视图也不露协议原文。"""
 
-        print("\n[TestAi04RunView] 失败运行关掉开关仍有错误")
+        print("\n[TestAi04RunView] 协议里的未知策略 id 不会执行")
         split = _split(_FAIL)
-        # 菜谱写出的 strategy_id 会被未确认预写清掉，填槽 chat 必须把 NOPEID 交回来才会执行。
+        # NOPEID 只在填槽协议里，原句里没有可识别的策略名，所以不是提及。
         fill_raw = json.dumps({"strategy_id": "NOPEID"})
         assistant, store, provider = _assistant([split, _CLASSIFY, fill_raw])
         planned = assistant.plan(_FAIL, response_style="raw")
-        plan_id = str((planned.get("plan") or {}).get("plan_id") or "")
+        plan = planned.get("plan") or {}
+        plan_id = str(plan.get("plan_id") or "")
         executed = assistant.run_plan(plan_id, response_style="raw")
         run_id = str(executed.get("run_id") or "")
         saved = store.load_run(run_id)
@@ -142,21 +143,22 @@ class TestAi04RunView(unittest.TestCase):
         off = render_run_view(view, debug=False)
         on = render_run_view(view, debug=True)
         steps = (saved.get("execution") or {}).get("steps") or []
-        message = str(((steps[0].get("result") or {}).get("error") or {}).get("message") or "")
+        skills = [str(step.get("skill_name") or "") for step in (plan.get("steps") or [])]
         print(" prompts:", before, "after view:", after)
-        print(" skill:", steps[0].get("skill_name"), "inputs:", view["steps"][0]["input_summary"])
-        print(" status:", (saved.get("execution") or {}).get("status"))
-        print(" error:", message)
+        print(" plan skills:", skills, "missing:", ((plan.get("steps") or [{}])[0].get("inputs") or {}).get("missing_info"))
+        print(" status:", (saved.get("execution") or {}).get("status"), "executed steps:", steps)
         print(" off:", off)
         print(" on:", on)
         print(" classify_protocol:", trace.get("classify_protocol"))
-        self.assertEqual(steps[0].get("skill_name"), "qt.ai.strategy_meta.get")
-        self.assertNotEqual(steps[0].get("skill_name"), "qt.ai.strategy_meta.list")
-        self.assertIn("strategy_id=NOPEID", view["steps"][0]["input_summary"])
-        self.assertFalse(view["steps"][0]["ok"])
-        self.assertTrue(message.startswith("Failed to get strategy details:"))
-        self.assertIn(message, off)
-        self.assertIn(message, on)
+        self.assertEqual(skills, ["qt.ai.system.fallback"])
+        self.assertEqual(plan["steps"][0]["inputs"].get("missing_info"), "strategy_id")
+        self.assertNotIn("NOPEID", json.dumps(plan.get("steps"), ensure_ascii=False))
+        self.assertEqual((saved.get("execution") or {}).get("status"), "dry_run")
+        self.assertEqual(steps, [])
+        self.assertEqual(view["steps"], [])
+        self.assertNotIn("strategy_meta.get", off)
+        self.assertNotIn("NOPEID", off)
+        self.assertNotIn("NOPEID", on)
         self.assertTrue(on.startswith(off))
         self.assertFalse(trace.get("classify_protocol"))
         self.assertFalse(view.get("classify_protocol"))

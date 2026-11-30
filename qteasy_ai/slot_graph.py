@@ -1255,6 +1255,16 @@ def _judge_slots(
             )
         )
         if metric_open or slot.get("required"):
+            offered = candidates.get(name)
+            if offered not in (None, "", []):
+                if isinstance(offered, (list, dict)):
+                    source = _kept_element_source(offered)
+                else:
+                    source = str(offered)
+                checked = accept_slot_value(slot, offered, source)
+                if checked in (None, "", []):
+                    rejected[name] = _reject_reason(slot, offered)
+                    continue
             rejected[name] = _reject_reason(slot, "")
             continue
         if not _has_declared_default(slot):
