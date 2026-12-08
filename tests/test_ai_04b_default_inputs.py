@@ -318,7 +318,7 @@ class TestAi04bDefaultInputs(unittest.TestCase):
         self.assertNotIn("126", dispatch_source)
 
     def test_window_phrase_keeps_date_card_and_benchmark(self) -> None:
-        """窗口说法仍出日期卡。元素切分取出的基准已在步骤上，且不在持有里。"""
+        """窗口说法仍出日期卡。跟沪深300 留在持有里，不写成基准。"""
 
         print("\n[TestAi04bDefaultInputs] 日期卡与基准")
         plan = _planner().build_plan(_HOLD, mode="plan")
@@ -332,8 +332,15 @@ class TestAi04bDefaultInputs(unittest.TestCase):
         self.assertIn("start", _names(plan))
         self.assertIn("end", _names(plan))
         self.assertFalse(_confirmable(plan))
+        share_codes = [
+            item.get("code")
+            for item in (kline.get("shares") or [])
+            if isinstance(item, dict)
+        ]
         bench_code = benchmark.get("code") if isinstance(benchmark, dict) else benchmark
-        self.assertEqual(bench_code, "000300.SH")
+        print(" share codes:", share_codes, "benchmark:", bench_code)
+        self.assertIn("000300.SH", share_codes)
+        self.assertFalse(bench_code)
         self.assertFalse(holdings)
         self.assertNotIn("asset_type", _names(plan))
         self.assertNotIn("asset_type", kline)

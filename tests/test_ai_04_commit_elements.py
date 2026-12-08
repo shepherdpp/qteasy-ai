@@ -39,7 +39,7 @@ _COMPANY_HOLDINGS = [
     {"code": "五粮液", "status": "confirmed"},
 ]
 _PROTOCOL = {
-    "holdings": [
+    "shares": [
         {"mention": "贵州茅台", "code": "600519.SH"},
         {"mention": "格力电器", "code": "000651.SZ"},
         {"mention": "工商银行", "code": "601398.SH"},
@@ -215,7 +215,7 @@ class TestAi04CommitElements(unittest.TestCase):
         self.assertEqual(again[0].get("status"), "confirmed")
         self.assertEqual(
             [item.get("code") for item in again[1:]],
-            ["000651.SZ", "601398.SH", "600036.SH"],
+            ["000651.SZ", "601398.SH", "600036.SH", "000300.SH"],
         )
 
         sealed = [dict(item) for item in again]
@@ -229,9 +229,11 @@ class TestAi04CommitElements(unittest.TestCase):
         self.assertTrue(all(item.get("status") == "confirmed" for item in shares))
         self.assertIn("600519.SH", [item.get("code") for item in shares])
         self.assertEqual(done.get("mode"), "equal")
+        self.assertIn("000300.SH", [item.get("code") for item in shares])
         benchmark = done.get("benchmark")
         bench_code = benchmark.get("code") if isinstance(benchmark, dict) else benchmark
-        self.assertEqual(bench_code, "000300.SH")
+        print(" third benchmark code:", bench_code)
+        self.assertFalse(bench_code)
 
     def test_handlers_join_confirmed_codes(self) -> None:
         """取数和补数在调用内核前拼字符串，计划里的列表不动。"""
@@ -510,20 +512,27 @@ class TestAi04HoldCompareCodeRule(unittest.TestCase):
             print(" accepted_inputs:", (second.get("assumptions") or {}).get("accepted_inputs"))
             print(" confirmed:", confirmed)
             print(" confirmable:", confirmable)
-            self.assertEqual([item.get("code") for item in held], ["600519.SH", "000858.SZ"])
+            self.assertEqual(
+                [item.get("code") for item in held],
+                ["600519.SH", "000858.SZ", "000300.SH"],
+            )
             self.assertTrue(all(item.get("status") == "confirmed" for item in held))
             self.assertIn("600519.SH", shares)
             self.assertIn("000858.SZ", shares)
+            self.assertIn("000300.SH", shares)
             self.assertNotIn("600519", shares)
             self.assertNotIn("000858", shares)
             benchmark = portfolio.get("benchmark")
             bench_code = benchmark.get("code") if isinstance(benchmark, dict) else benchmark
-            self.assertEqual(bench_code, "000300.SH")
-            self.assertNotIn("000300.SH", [item.get("code") for item in held])
-            self.assertEqual(len(held), 2)
+            print(" benchmark code:", bench_code)
+            self.assertFalse(bench_code)
+            self.assertEqual(len(held), 3)
             session_held = list(confirmed.get("shares") or [])
             print(" session codes:", [(item.get("code"), item.get("status")) for item in session_held])
-            self.assertEqual([item.get("code") for item in session_held], ["600519.SH", "000858.SZ"])
+            self.assertEqual(
+                [item.get("code") for item in session_held],
+                ["600519.SH", "000858.SZ", "000300.SH"],
+            )
             self.assertTrue(confirmable)
             return second
 
@@ -551,7 +560,7 @@ class TestAi04HoldCompareCodeRule(unittest.TestCase):
 
         print("\n[TestAi04HoldCompareCodeRule] 有模型裸代码字典")
         protocol = {
-            "holdings": _BARE_HOLDINGS,
+            "shares": _BARE_HOLDINGS,
             "benchmark": {"code": "000300", "status": "confirmed"},
             "mode": "equal",
             "start": None,

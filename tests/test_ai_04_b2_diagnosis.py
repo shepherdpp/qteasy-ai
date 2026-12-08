@@ -304,7 +304,7 @@ class TestAi04B2Diagnosis(unittest.TestCase):
         recipe = _diagnosis_steps(self.planner, query, "data.summary")
         projected = [row["name"] for row in _project(self.planner, recipe, set(), "data.summary")]
         print(" projected:", projected)
-        self.assertIn("window", projected)
+        self.assertNotIn("window", projected)
         self.assertIn("view", projected)
         for blocked in ("as_panel", "interactive", "rows", "upstream_payload", "upstream_payloads"):
             self.assertNotIn(blocked, projected)
@@ -313,7 +313,7 @@ class TestAi04B2Diagnosis(unittest.TestCase):
                 self.assertNotIn(banned, name)
 
     def test_default_window_stays_off_the_step_until_confirmed(self) -> None:
-        """没说窗口时侧栏是 default、未确认，步骤里没有 window。确认 60 后才写入。"""
+        """没说窗口时侧栏和步骤都不写 window。会话确认 60 后才写入。"""
 
         print("\n[TestAi04B2] 侧栏默认窗口")
         state = ConversationState.empty("b2-window")
@@ -331,10 +331,7 @@ class TestAi04B2Diagnosis(unittest.TestCase):
         print(" step window:", vol.get("window"), "visible:", _names(plan.steps))
         self.assertIn("qt.ai.data.kline", _names(plan.steps))
         self.assertIn("000300.SH", str(_accepted(plan, "qt.ai.data.kline")))
-        self.assertIsNotNone(slot)
-        self.assertEqual(slot.value, 20)
-        self.assertEqual(slot.source, "default")
-        self.assertFalse(slot.confirmed)
+        self.assertIsNone(slot)
         self.assertNotIn("window", vol)
         state.set_slot("window", 60, source="user", confirmed=True)
         changed = self.planner.build_plan(

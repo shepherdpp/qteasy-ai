@@ -187,11 +187,12 @@ class TestAi04RevisePlan(unittest.TestCase):
             portfolio = _inputs(plan, "qt.ai.hp.portfolio")
             benchmark = portfolio.get("benchmark") or {}
             holdings = portfolio.get("holdings") or []
-            print(" benchmark:", benchmark, "holdings:", holdings)
+            share_codes = _codes(_inputs(plan, "qt.ai.data.kline").get("shares"))
+            print(" benchmark:", benchmark, "holdings:", holdings, "shares:", share_codes)
             self.assertEqual(plan.get("plan_id"), plan_id)
-            self.assertEqual(_bench_code(benchmark), "000300.SH")
+            self.assertFalse(_bench_code(benchmark))
+            self.assertIn("000300.SH", share_codes)
             self.assertFalse(holdings)
-            self.assertIn("shares", [item.get("name") for item in _pending(plan)])
             self.assertEqual(state.task.user_query, _FIRST)
 
             _arm(assistant, _WINDOW, "research.hold_compare", "revise")
@@ -215,7 +216,8 @@ class TestAi04RevisePlan(unittest.TestCase):
             for date in _DATE.findall(blob):
                 self.assertIn(date, {window["start"], window["end"]})
             self.assertFalse(portfolio.get("holdings") or [])
-            self.assertEqual(_bench_code(portfolio.get("benchmark")), "000300.SH")
+            self.assertFalse(_bench_code(portfolio.get("benchmark")))
+            self.assertIn("000300.SH", _codes(_inputs(plan, "qt.ai.data.kline").get("shares")))
             self.assertFalse(_confirmable(plan))
             self.assertEqual(state.task.user_query, _FIRST)
 
@@ -298,11 +300,18 @@ class TestAi04RevisePlan(unittest.TestCase):
             plan = _show("stay", result, state)
             portfolio = _inputs(plan, "qt.ai.hp.portfolio")
             freq = _inputs(plan, "qt.ai.data.kline").get("freq")
-            print(" freq:", freq, "benchmark:", portfolio.get("benchmark"), "codes:", _codes(portfolio.get("holdings")))
+            pending = _pending(plan)
+            bench_rows = [item for item in pending if item.get("name") == "benchmark"]
+            share_codes = _codes(_inputs(plan, "qt.ai.data.kline").get("shares"))
+            print(" freq:", freq, "benchmark:", portfolio.get("benchmark"), "pending:", pending)
+            print(" shares:", share_codes)
             self.assertEqual(_job(plan), "research.hold_compare")
             self.assertEqual(freq, "d")
-            self.assertEqual(_bench_code(portfolio.get("benchmark")), "000300.SH")
-            self.assertEqual(_codes(_inputs(plan, "qt.ai.data.kline").get("shares")), ["600519.SH", "000858.SZ"])
+            self.assertFalse(_bench_code(portfolio.get("benchmark")))
+            self.assertTrue(bench_rows)
+            self.assertEqual(bench_rows[0].get("error"), "用户未明确给出")
+            self.assertIn("600519.SH", share_codes)
+            self.assertIn("000858.SZ", share_codes)
             self.assertNotIn("qt.ai.data.history", _skills(plan))
 
     def test_revision_target_branches(self) -> None:
@@ -341,9 +350,10 @@ class TestAi04RevisePlan(unittest.TestCase):
             plan = _show("one-bench", result, state)
             portfolio = _inputs(plan, "qt.ai.hp.portfolio")
             kline = _inputs(plan, "qt.ai.data.kline")
-            print(" codes:", _codes(portfolio.get("holdings")), "freq:", kline.get("freq"), "benchmark:", portfolio.get("benchmark"))
-            self.assertEqual(_codes(kline.get("shares")), ["600519.SH", "000858.SZ"])
-            self.assertEqual(_bench_code(portfolio.get("benchmark")), "000300.SH")
+            share_codes = _codes(kline.get("shares"))
+            print(" codes:", share_codes, "freq:", kline.get("freq"), "benchmark:", portfolio.get("benchmark"))
+            self.assertEqual(share_codes, ["600519.SH", "000858.SZ", "000300.SH"])
+            self.assertFalse(_bench_code(portfolio.get("benchmark")))
 
             assistant.planner.provider = None
             assistant.plan(_SHORT, response_style="raw", session_id="s-one-week")

@@ -65,7 +65,7 @@ def _snap_inputs(plan: Any, skill: str) -> Dict[str, Any]:
 
 
 _PROTOCOL = {
-    "holdings": [
+    "shares": [
         {"mention": "贵州茅台", "code": "600519.SH"},
         {"mention": "格力电器", "code": "000651.SZ"},
         {"mention": "工商银行", "code": "601398.SH"},
@@ -138,12 +138,17 @@ class TestAi04CommitFourNames(unittest.TestCase):
         self.assertFalse(false_success)
         self.assertFalse(_executable(plan))
         share_items = shares if isinstance(shares, list) else []
-        self.assertFalse(
-            any(
-                isinstance(item, dict) and item.get("status") == "confirmed" and item.get("code")
-                for item in share_items
-            )
-        )
+        confirmed_codes = [
+            item.get("code")
+            for item in share_items
+            if isinstance(item, dict) and item.get("status") == "confirmed" and item.get("code")
+        ]
+        print(" confirmed codes:", confirmed_codes)
+        self.assertEqual(confirmed_codes, ["000300.SH"])
+        benchmark = portfolio.get("benchmark")
+        bench_code = benchmark.get("code") if isinstance(benchmark, dict) else benchmark
+        print(" benchmark code:", bench_code)
+        self.assertFalse(bench_code)
         self.assertNotEqual(list(portfolio.get("weights") or []), [0.25, 0.25, 0.25, 0.25])
         self.assertEqual(portfolio.get("mode"), "equal")
         self.assertNotEqual(shares, "000300.SH")
@@ -194,8 +199,16 @@ class TestAi04CommitFourNames(unittest.TestCase):
         print(" benchmark:", benchmark, "executable:", _executable(plan))
         print(" visible:", [step.skill_name for step in plan.steps])
         self.assertEqual(holdings, [])
+        kline = _snap_inputs(plan, "qt.ai.data.kline")
+        share_codes = [
+            item.get("code")
+            for item in (kline.get("shares") or [])
+            if isinstance(item, dict)
+        ]
         bench_code = benchmark.get("code") if isinstance(benchmark, dict) else benchmark
-        self.assertEqual(bench_code, "000300.SH")
+        print(" shares:", share_codes, "benchmark:", bench_code)
+        self.assertIn("000300.SH", share_codes)
+        self.assertFalse(bench_code)
         self.assertFalse(_executable(plan))
 
 

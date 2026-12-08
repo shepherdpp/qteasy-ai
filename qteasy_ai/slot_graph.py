@@ -1956,6 +1956,7 @@ def _fill_graph(
     _apply_judged(planner, steps, projected, report, candidates)
     _seal_elements(planner, steps, projected, closed_items)
     _drop_accepted_benchmark(steps, projected)
+    _refresh_shares_after_benchmark_drop(planner, steps, projected, report)
     judged_rejected = report.get("rejected")
     if not isinstance(judged_rejected, dict):
         judged_rejected = {}
@@ -4249,6 +4250,8 @@ def format_committed_slot(name: str, value: Any) -> str:
     """
 
     if name == "shares":
+        if isinstance(value, str):
+            return value.strip()
         rows = value if isinstance(value, list) else []
         codes = [
             str(item.get("code") or "").strip()
@@ -5152,7 +5155,7 @@ def _read_input(steps: Sequence[Any], name: str) -> Any:
 
 
 def _merge_closed_items(previous: Any, fresh: Any, slot: Dict[str, Any]) -> Any:
-    """已确认的项盖过这一轮重新解释的同下标项。"""
+    """已确认的项留在原位。新代码对不上时追加，不盖掉 mention 不同的已确认项。"""
 
     one = (
         str(slot.get("cardinality") or "") == "one"
@@ -5170,13 +5173,52 @@ def _merge_closed_items(previous: Any, fresh: Any, slot: Dict[str, Any]) -> Any:
     if not prev_items:
         return fresh_items
     merged: List[Dict[str, Any]] = []
-    for index in range(max(len(prev_items), len(fresh_items))):
-        prev = prev_items[index] if index < len(prev_items) else None
+    consumed: Set[int] = set()
+    for index, prev in enumerate(prev_items):
         new = fresh_items[index] if index < len(fresh_items) else None
+        if str(prev.get("status") or "") == "confirmed":
+            merged.append(dict(prev))
+            if isinstance(new, dict):
+                same_code = (
+                    str(new.get("code") or "").upper() == str(prev.get("code") or "").upper()
+                    and str(prev.get("code") or "").strip()
+                )
+                same_mention = (
+                    str(new.get("mention") or "") == str(prev.get("mention") or "")
+                    and str(prev.get("mention") or "").strip()
+                )
+                if same_code or same_mention:
+                    consumed.add(index)
+            continue
         if isinstance(new, dict):
             merged.append(dict(new))
-        elif isinstance(prev, dict):
-            merged.append(dict(prev))
+            consumed.add(index)
+            continue
+        merged.append(dict(prev))
+    seen_codes = {
+        str(item.get("code") or "").upper()
+        for item in merged
+        if str(item.get("code") or "").strip()
+    }
+    seen_mentions = {
+        str(item.get("mention") or "")
+        for item in merged
+        if str(item.get("mention") or "").strip()
+    }
+    for index, item in enumerate(fresh_items):
+        if index in consumed:
+            continue
+        code = str(item.get("code") or "").upper()
+        mention = str(item.get("mention") or "")
+        if code and code in seen_codes:
+            continue
+        if not code and mention and mention in seen_mentions:
+            continue
+        merged.append(dict(item))
+        if code:
+            seen_codes.add(code)
+        if mention:
+            seen_mentions.add(mention)
     return merged or None
 
 
@@ -5226,6 +5268,40 @@ def _without_code(value: Any, code: str) -> Any:
             kept.append(item)
         return kept
     return value
+
+
+def _refresh_shares_after_benchmark_drop(
+    planner: Any,
+    steps: Sequence[Any],
+    projected: Sequence[Dict[str, Any]],
+    report: Dict[str, Any],
+) -> None:
+    """接受记录改用拿走基准后的持有列表。列表空了就只澄清这一格。"""
+
+    accepted = report.get("accepted")
+    if not isinstance(accepted, dict) or "shares" not in accepted:
+        return
+    slot = next((item for item in projected if str(item.get("name") or "") == "shares"), None)
+    if not isinstance(slot, dict) or not slot.get("element"):
+        return
+    value = _read_input(steps, "shares")
+    item = accepted.get("shares")
+    if isinstance(item, dict):
+        item["value"] = value
+    if _element_complete(slot, value):
+        slot["value"] = value
+        slot["filled"] = True
+        return
+    slot["value"] = value if value not in (None, "") else None
+    slot["filled"] = False
+    if value in (None, "", []):
+        rejected = report.get("rejected")
+        if not isinstance(rejected, dict):
+            rejected = {}
+            report["rejected"] = rejected
+        rejected.setdefault("shares", _reject_reason(slot, ""))
+        _clear_slot(planner, steps, "shares")
+        slot["value"] = None
 
 
 def _drop_accepted_benchmark(steps: Sequence[Any], projected: Sequence[Dict[str, Any]]) -> None:
