@@ -9,6 +9,7 @@
 # 以及稍后的提及、接线和混合资产类型，都在这里验收。
 # ======================================
 
+import inspect
 import unittest
 
 import json
@@ -385,6 +386,10 @@ class TestFetchWiring(unittest.TestCase):
             seen["shares"] = kwargs.get("shares")
             return {"ok": True, "payload": {"rows": 1}}
 
+        def _portfolio(**kwargs):
+            seen["benchmark_output"] = kwargs.get("benchmark_output")
+            return {"ok": True, "payload": {}}
+
         for skill_name in ("qt.ai.data.history", "qt.ai.data.kline"):
             seen.clear()
             planner = Planner(registry, env_facts={})
@@ -405,7 +410,7 @@ class TestFetchWiring(unittest.TestCase):
             self.assertEqual(_codes(fetch.inputs.get("shares")), ["600519.SH", "000858.SZ"])
             self.assertEqual(len(portfolio.inputs.get("weights")), 2)
             registry._impl[skill_name] = _capture
-            registry._impl["qt.ai.hp.portfolio"] = lambda **kwargs: {"ok": True, "payload": {}}
+            registry._impl["qt.ai.hp.portfolio"] = _portfolio
             plan = ToolPlan(
                 plan_id="plan-wire",
                 user_query=sentence,
@@ -413,8 +418,11 @@ class TestFetchWiring(unittest.TestCase):
                 execution_mode="execute",
             )
             PlanExecutor(registry).execute(plan, confirm=True, persist_run=False)
-            print(" merged:", seen.get("shares"))
+            print(" merged:", seen.get("shares"), "output:", seen.get("benchmark_output"))
+            print(" slot output:", portfolio.inputs.get("benchmark_output"))
             self.assertIn("000300.SH", str(seen.get("shares")))
+            self.assertEqual(seen.get("benchmark_output"), "tag_along")
+            self.assertNotIn("benchmark_output", portfolio.inputs)
             self.assertEqual(_codes(fetch.inputs.get("shares")), ["600519.SH", "000858.SZ"])
             self.assertEqual(
                 fetch_call_shares(fetch, [fetch, portfolio], registry.get_metadata),
@@ -464,6 +472,9 @@ class TestFetchWiring(unittest.TestCase):
         sentence = "000001.SZ 和 000002.SZ 做一条等权组合，相对沪深300"
         found = _exact_sentence_candidates(sentence)
         print(" found:", found)
+        self.assertEqual(found.get("shares"), "000001.SZ,000002.SZ")
+        self.assertNotIn("holdings", found)
+        self.assertNotIn("benchmark_output", found)
         self.assertEqual(found.get("benchmark"), "沪深300")
         self.assertEqual(found.get("mode"), "equal")
 
@@ -477,7 +488,7 @@ class TestMixedAssetType(unittest.TestCase):
         print("\n[TestMixedAssetType] 混合代码不写资产类型")
         from qteasy_ai.intents.recipes import _hold_compare_steps
 
-        sentence = "000001.SZ 和 000002.SZ 的 close 做一条等权组合，跟沪深300做一个对比"
+        sentence = "000001.SZ 和 000002.SZ 的 close 做一条等权组合，相对沪深300"
         planner = Planner(build_default_registry(), env_facts={})
         steps = _hold_compare_steps(planner, sentence)
         _filled, extras = _fill_graph(planner, steps, sentence, None, "")
@@ -513,6 +524,150 @@ class TestMixedAssetType(unittest.TestCase):
         self.assertNotIn("E", row.get("enum") or [])
         self.assertNotIn("IDX", row.get("enum") or [])
         self.assertNotIn("asset_type", filled[0].inputs)
+
+
+class _Sidebar:
+    """记下 set_slot 写过的名字。"""
+
+    def __init__(self) -> None:
+        self.task = type("Task", (), {"slots": {}})()
+        self.names: list = []
+
+    def set_slot(self, name, value, source="", confirmed=False) -> None:
+        self.names.append(str(name))
+        self.task.slots[str(name)] = value
+
+
+class TestOneProjection(unittest.TestCase):
+    """投影不再按 Job 改必填、形状或图。"""
+
+    def test_projection_source_has_no_job_rewrite(self) -> None:
+        """投影和填槽源码不再按 Job 跳过或改图。"""
+
+        print("\n[TestOneProjection] 源码不再改写槽")
+        banned = (
+            "assemble_only",
+            "user_slot",
+            "_DIAGNOSIS_KEYS",
+            "_finish_portfolio_graph",
+            "_bake_describe_view",
+        )
+        for func in (_project, _fill_graph):
+            source = inspect.getsource(func)
+            hits = [name for name in banned if name in source]
+            print(" ", func.__name__, hits)
+            self.assertEqual(hits, [])
+        signature = inspect.signature(Planner._make_step)
+        print(" make_step:", list(signature.parameters))
+        self.assertNotIn("slot_decls", signature.parameters)
+
+    def test_old_slot_decls_are_dropped(self) -> None:
+        """旧计划里的 slot_decls 能读进来，内容丢掉。"""
+
+        print("\n[TestOneProjection] 旧 slot_decls 丢掉")
+        plan = ToolPlan.from_dict({
+            "plan_id": "old",
+            "user_query": "q",
+            "steps": [{
+                "step_id": "step_1",
+                "skill_name": "qt.ai.data.kline",
+                "slot_decls": {"shares": {"required": False}},
+            }],
+        })
+        print(" slot_decls:", plan.steps[0].slot_decls)
+        self.assertEqual(plan.steps[0].slot_decls, {})
+
+    def test_official_and_open_share_one_projection(self) -> None:
+        """同一对技能，官方 Job 和开放图的用户槽与调用副本相同。"""
+
+        print("\n[TestOneProjection] 官方图与开放图同一投影")
+        sentence = "600519 和 000858 做一条等权组合，相对沪深300"
+        planner = Planner(build_default_registry(), env_facts={})
+        for job in ("", "research.hold_compare"):
+            kline = planner._make_step(
+                step_id="step_1",
+                skill_name="qt.ai.data.kline",
+                inputs={},
+            )
+            portfolio = planner._make_step(
+                step_id="step_2",
+                skill_name="qt.ai.hp.portfolio",
+                inputs={},
+                depends_on=["step_1"],
+            )
+            steps, extras = _fill_graph(planner, [kline, portfolio], sentence, None, job)
+            names = [str(slot.get("name")) for slot in _project(planner, steps, job=job)]
+            codes = [item.get("code") for item in (kline.inputs.get("shares") or [])]
+            called = fetch_call_shares(kline, steps, planner.registry.get_metadata)
+            print(" job:", repr(job), "names:", names)
+            print(" shares:", codes, "call:", called, "pending:", extras.get("clarification"))
+            self.assertIn("shares", names)
+            self.assertIn("benchmark", names)
+            self.assertEqual(codes, ["600519.SH", "000858.SZ"])
+            self.assertEqual(called, "600519.SH,000858.SZ,000300.SH")
+
+    def test_describe_view_defaults_without_the_job(self) -> None:
+        """没说视图时写成 shape，来源是合同缺省，不看 Job 名。"""
+
+        print("\n[TestOneProjection] describe.view 合同缺省")
+        sentence = "看一下 600519"
+        planner = Planner(build_default_registry(), env_facts={})
+        for job in ("", "data.summary"):
+            kline = planner._make_step(
+                step_id="step_1",
+                skill_name="qt.ai.data.kline",
+                inputs={},
+            )
+            describe = planner._make_step(
+                step_id="step_2",
+                skill_name="qt.ai.hp.describe",
+                inputs={},
+                depends_on=["step_1"],
+            )
+            _steps, extras = _fill_graph(planner, [kline, describe], sentence, None, job)
+            print(" job:", repr(job), "view:", describe.inputs.get("view"), "defaults:", extras.get("slot_defaults"))
+            self.assertEqual(describe.inputs.get("view"), "shape")
+            self.assertEqual((extras.get("slot_defaults") or {}).get("view"), "default")
+
+    def test_diagnosis_handler_defaults_are_not_slots(self) -> None:
+        """波动率窗口和其余体检缺省不再出槽，也不进侧栏。"""
+
+        print("\n[TestOneProjection] 体检缺省不再出槽")
+        sentence = "600519 和 000858 的波动率"
+        planner = Planner(build_default_registry(), env_facts={})
+        kline = planner._make_step(
+            step_id="step_1",
+            skill_name="qt.ai.data.kline",
+            inputs={},
+        )
+        volatility = planner._make_step(
+            step_id="step_2",
+            skill_name="qt.ai.hp.volatility",
+            inputs={},
+            depends_on=["step_1"],
+        )
+        describe = planner._make_step(
+            step_id="step_3",
+            skill_name="qt.ai.hp.describe",
+            inputs={},
+            depends_on=["step_1"],
+        )
+        session = _Sidebar()
+        steps = [kline, volatility, describe]
+        _steps, extras = _fill_graph(planner, steps, sentence, session, "data.summary")
+        names = [str(slot.get("name")) for slot in _project(planner, steps, job="data.summary")]
+        pending = [
+            str(item.get("name"))
+            for item in ((extras.get("clarification") or {}).get("pending") or [])
+            if isinstance(item, dict)
+        ]
+        print(" names:", names)
+        print(" pending:", pending, "window:", volatility.inputs.get("window"), "sidebar:", session.names)
+        for name in ("window", "n", "annualize"):
+            self.assertNotIn(name, names)
+            self.assertNotIn(name, pending)
+            self.assertNotIn(name, session.names)
+        self.assertNotEqual(volatility.inputs.get("window"), 20)
 
 
 if __name__ == "__main__":

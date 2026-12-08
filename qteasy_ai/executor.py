@@ -24,7 +24,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Set
 
-from .slot_graph import fetch_call_shares
+from .slot_graph import fetch_call_shares, portfolio_call_benchmark_output
 from .contracts import (
     PlanExecutionRecord,
     PlanStepRecord,
@@ -331,6 +331,8 @@ class PlanExecutor:
         call_shares = fetch_call_shares(step, siblings or [], self.registry.get_metadata)
         if call_shares:
             merged_inputs["shares"] = call_shares
+        if step.skill_name == "qt.ai.hp.portfolio":
+            merged_inputs["benchmark_output"] = portfolio_call_benchmark_output(step)
         if confirm and step.skill_name == "qt.ai.strategy.codegen_hybrid":
             merged_inputs["overwrite"] = True
         payloads: List[Any] = []

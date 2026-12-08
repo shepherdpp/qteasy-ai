@@ -190,9 +190,10 @@ class ToolPlan:
                     run_if=str(item.get("run_if") or ""),
                     on_fail=str(item.get("on_fail") or "stop"),
                     retry_limit=int(item.get("retry_limit") or 0),
-                    slot_decls=dict(item.get("slot_decls") or {}),
                 )
             )
+            # 旧计划里的 slot_decls 读出来即丢，新步骤不再写入。
+            item.get("slot_decls")
         return cls(
             plan_id=str(raw.get("plan_id") or ""),
             user_query=str(raw.get("user_query") or ""),

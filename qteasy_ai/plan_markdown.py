@@ -28,13 +28,12 @@ SLOT_WHITELIST = frozenset(
         "slow",
         "asset_pool",
         "channel",
-        "holdings",
         "weights",
         "mode",
         "benchmark",
     }
 )
-_COMMITTED_SLOT_NAMES = frozenset({"holdings", "weights", "mode", "benchmark"})
+_COMMITTED_SLOT_NAMES = frozenset({"shares", "weights", "mode", "benchmark"})
 ASSUMPTION_BLACKLIST = frozenset(
     {
         "gold_lock",

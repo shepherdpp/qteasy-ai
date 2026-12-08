@@ -177,49 +177,6 @@ _WEIGHT_PHRASE = re.compile(
     re.IGNORECASE,
 )
 _HOLD_COMPARE_JOB = "research.hold_compare"
-_DIAGNOSIS_JOBS = {"data.summary", "data.export"}
-_DIAGNOSIS_KEYS = {
-    "qt.ai.data.kline": {"shares", "start", "end", "freq", "asset_type", "adj"},
-    "qt.ai.hp.describe": {"view", "n"},
-    "qt.ai.hp.volatility": {
-        "window",
-        "price_htype",
-        "method",
-        "annualize",
-        "periods_per_year",
-    },
-    "qt.ai.hp.returns": {"price_htype", "method", "periods", "dropna"},
-    "qt.ai.hp.plot": {"highlight", "max_shares_per_figure", "page", "layout"},
-}
-_DIAGNOSIS_MODEL_SKIP = {
-    "window",
-    "price_htype",
-    "method",
-    "annualize",
-    "periods_per_year",
-    "periods",
-    "dropna",
-    "view",
-    "n",
-    "highlight",
-    "max_shares_per_figure",
-    "page",
-    "layout",
-    "adj",
-}
-_DIAGNOSIS_DEFAULTS = {
-    "view": "shape",
-    "n": 5,
-    "window": 20,
-    "price_htype": "close",
-    "method": "simple",
-    "annualize": True,
-    "periods": 1,
-    "dropna": False,
-    "max_shares_per_figure": 5,
-    "page": 1,
-    "layout": "auto",
-}
 _RETURN_SKILL = "qt.ai.hp.returns"
 _VOL_SKILL = "qt.ai.hp.volatility"
 _REPHRASE = "No matching job. Rephrase the request, or ask for a short open plan."
@@ -1115,29 +1072,28 @@ def _alias_hit(spec: Dict[str, Any], token: str) -> Optional[str]:
 
 _FILL_TEMPLATES: Dict[str, Dict[str, Any]] = {
     "600519 和 000858 做一条等权组合": {
-        "holdings": ["600519", "000858"],
+        "shares": "600519,000858",
         "mode": "equal",
     },
     "000001.SZ 和 000002.SZ 做一条等权组合，相对沪深300": {
-        "holdings": ["000001.SZ", "000002.SZ"],
+        "shares": "000001.SZ,000002.SZ",
         "mode": "equal",
         "benchmark": "沪深300",
-        "benchmark_output": "tag_along",
     },
     "000001.SZ 和 000002.SZ 做一条等权组合，相对沪深300，看超额": {
-        "holdings": ["000001.SZ", "000002.SZ"],
+        "shares": "000001.SZ,000002.SZ",
         "mode": "equal",
         "benchmark": "沪深300",
         "benchmark_output": "excess_only",
     },
     "000001.SZ 和 000002.SZ 做一条等权组合，相对沪深300，看超额和累计收益": {
-        "holdings": ["000001.SZ", "000002.SZ"],
+        "shares": "000001.SZ,000002.SZ",
         "mode": "equal",
         "benchmark": "沪深300",
         "benchmark_output": "excess_only",
     },
     "000001.SZ 和 000002.SZ 按权重 6:4 做一条组合，看累计收益": {
-        "holdings": ["000001.SZ", "000002.SZ"],
+        "shares": "000001.SZ,000002.SZ",
         "weights": "6:4",
     },
     "factor IC of close vs volume for 000001.SZ,000002.SZ from 20240101 to 20240331": {
@@ -1469,19 +1425,10 @@ def _sentence_slot_hits(
     }
     named = {str(item) for item in (commit.get("mentioned") or [])}
     bench = str(commit_values.get("benchmark") or "")
-    alias_codes = [
-        code
-        for _pos, kind, code in _symbol_tokens(text)
-        if kind == "alias" and code
-    ]
-    held_aside: Set[str] = set()
-    if "benchmark" in by_name and ("benchmark" in named or alias_codes):
+    if "benchmark" in by_name and "benchmark" in named:
         mentioned.add("benchmark")
         if bench:
             values["benchmark"] = bench
-        elif alias_codes:
-            values["benchmark"] = alias_codes[0]
-        held_aside = {bench, *alias_codes} - {""}
     share_names = [
         name
         for name, slot in by_name.items()
@@ -1495,7 +1442,7 @@ def _sentence_slot_hits(
         parts = [
             part
             for part in str(commit_values.get("shares") or "").split(",")
-            if part and part not in held_aside
+            if part
         ]
         if parts:
             for name in share_names:
@@ -1587,7 +1534,19 @@ def _fill_cycle(
     source_text = sentence
     if str(revision_query or "").strip():
         source_text = source_text + "\n" + str(revision_query)
+    protocol_benchmark = candidates.get("benchmark") if source == "model" else None
     touched, extracted = _sentence_slot_hits(planner, projected, source_text)
+    model_benchmark = source == "model" and any(
+        str(slot.get("name") or "") == "benchmark" for slot in projected
+    )
+    if model_benchmark:
+        extracted = {
+            name: value
+            for name, value in extracted.items()
+            if name != "benchmark"
+        }
+        touched = set(touched)
+        touched.discard("benchmark")
     for name, value in extracted.items():
         if value in (None, "", []):
             continue
@@ -1595,6 +1554,15 @@ def _fill_cycle(
     for name, row in open_rows.items():
         candidates[name] = row.get("answer")
     mentioned = set(touched)
+    if model_benchmark:
+        if _benchmark_role(source_text):
+            mentioned.add("benchmark")
+            if protocol_benchmark in (None, "", []):
+                candidates["benchmark"] = None
+            else:
+                candidates["benchmark"] = protocol_benchmark
+        else:
+            candidates.pop("benchmark", None)
     for name in open_rows:
         mentioned.add(str(name))
     if source == "template":
@@ -1987,6 +1955,7 @@ def _fill_graph(
                 accepted_now.pop(name, None)
     _apply_judged(planner, steps, projected, report, candidates)
     _seal_elements(planner, steps, projected, closed_items)
+    _drop_accepted_benchmark(steps, projected)
     judged_rejected = report.get("rejected")
     if not isinstance(judged_rejected, dict):
         judged_rejected = {}
@@ -2035,7 +2004,6 @@ def _fill_graph(
             item_rows.extend(extra_rows)
     need_card = bool(rejected) or bool(item_rows)
     if need_card:
-        _remember_diagnosis_defaults(session, projected)
         pending = _author_clarification(
             planner,
             projected,
@@ -2102,13 +2070,6 @@ def _fill_graph(
         return _wire_rejected(planner, steps, sentence, job, mismatch)
     if defaults:
         extras["slot_defaults"] = defaults
-    if job in _DIAGNOSIS_JOBS:
-        _bake_describe_view(steps, projected)
-        _remember_diagnosis_defaults(session, projected)
-    if job == _HOLD_COMPARE_JOB:
-        _sync_projected(planner, steps, projected)
-        _finish_portfolio_graph(steps, sentence)
-        _sync_projected(planner, steps, projected)
     code_missing = any(
         str(slot.get("resolve") or "") == "code" and slot.get("required") and not slot.get("filled")
         for slot in projected
@@ -2423,22 +2384,16 @@ def _project(
     refused = rejected or set()
     order: List[str] = []
     by_name: Dict[str, Dict[str, Any]] = {}
-    diagnosis = job in _DIAGNOSIS_JOBS
+    del job
     for step in steps:
         if step.skill_name == "qt.ai.system.fallback":
             continue
         schema = _step_fields(step, _schema(planner, step.skill_name))
         grouped = _any_of_member_names(planner, [step])
-        allowed = _DIAGNOSIS_KEYS.get(step.skill_name, set()) if diagnosis else set()
         for key, spec in schema.items():
             if not isinstance(spec, dict) or key in _SKIP:
                 continue
-            if spec.get("assemble_only") or spec.get("user_slot") is False:
-                continue
-            if diagnosis and step.skill_name == "qt.ai.hp.plot" and key == "shares":
-                continue
-            diagnosis_key = diagnosis and key in allowed
-            if not diagnosis_key and (key in _NEVER_PROJECT):
+            if key in _NEVER_PROJECT:
                 continue
             required = bool(spec.get("required"))
             contract = bool(
@@ -2453,7 +2408,7 @@ def _project(
                 or spec.get("element")
                 or spec.get("min_count")
             )
-            if not diagnosis_key and not contract:
+            if not contract:
                 continue
             current = (step.inputs or {}).get(key)
             if spec.get("element") and current in (None, "", []):
@@ -3672,6 +3627,18 @@ def _benchmark_cue(query: str) -> bool:
     return re.search(r"\bbenchmark\b", scrubbed) is not None
 
 
+def _benchmark_role(query: str) -> bool:
+    """有模型时，协议里的基准要有角色词才收下。
+
+    角色词是「基准」「相对」或单词 benchmark。不在这里切出是哪一只代码。
+    """
+
+    text = str(query or "")
+    if "基准" in text or "相对" in text:
+        return True
+    return _benchmark_cue(text)
+
+
 def _parse_benchmark(query: str) -> str:
     """相对、基准是、或以某代码为基准。沪深300收成 000300.SH。"""
 
@@ -4271,7 +4238,7 @@ def format_committed_slot(name: str, value: Any) -> str:
     Parameters
     ----------
     name : str
-        ``holdings``、``benchmark``、``weights`` 或 ``mode``。
+        ``shares``、``benchmark``、``weights`` 或 ``mode``。
     value : any
         该槽的已提交值。
 
@@ -4281,7 +4248,7 @@ def format_committed_slot(name: str, value: Any) -> str:
         代码、权重、``equal`` / ``weighted`` 或基准代码。不写角色，也不写空值。
     """
 
-    if name == "holdings":
+    if name == "shares":
         rows = value if isinstance(value, list) else []
         codes = [
             str(item.get("code") or "").strip()
@@ -4402,39 +4369,6 @@ def _parse_weights(query: str) -> List[float]:
 
 
 
-
-
-def _bake_describe_view(steps: Sequence[Any], projected: Sequence[Dict[str, Any]]) -> None:
-    """没指定视图时把 shape 写进摘要步。已经有值或已确认的不覆盖。"""
-
-    for step in steps:
-        if step.skill_name != "qt.ai.hp.describe":
-            continue
-        if (step.inputs or {}).get("view") not in (None, ""):
-            continue
-        step.inputs["view"] = "shape"
-    for slot in projected:
-        if slot.get("name") != "view" or slot.get("filled"):
-            continue
-        slot["filled"] = True
-        slot["value"] = "shape"
-
-
-def _remember_diagnosis_defaults(session: Any, projected: Sequence[Dict[str, Any]]) -> None:
-    """可选槽的库默认进侧栏，不写进步骤。已有槽不覆盖。"""
-
-    if session is None or getattr(session, "task", None) is None:
-        return
-    existing = set((session.task.slots or {}).keys())
-    for slot in projected:
-        name = str(slot.get("name") or "")
-        if name not in _DIAGNOSIS_DEFAULTS or name in existing:
-            continue
-        if slot.get("filled") and name != "view":
-            continue
-        if name == "view" and slot.get("filled") and slot.get("value") not in (None, "", "shape"):
-            continue
-        session.set_slot(name, _DIAGNOSIS_DEFAULTS[name], source="default", confirmed=False)
 
 
 def _statistic_options(steps: Sequence[Any]) -> Dict[str, Any]:
@@ -4572,29 +4506,6 @@ def _pad_weights(shares: Sequence[str], benchmark: str, weights: Sequence[float]
     return padded
 
 
-def _drop_named_steps(steps: List[Any], skill_name: str) -> None:
-    """去掉指定技能，并把后继依赖改到它原来的上游。"""
-
-    removed = {
-        step.step_id: list(step.depends_on or [])
-        for step in steps
-        if step.skill_name == skill_name
-    }
-    if not removed:
-        return
-    kept = [step for step in steps if step.step_id not in removed]
-    for step in kept:
-        wired: List[str] = []
-        for dep in list(step.depends_on or []):
-            parents = removed.get(dep)
-            incoming = parents if parents is not None else [dep]
-            for parent in incoming:
-                if parent not in wired:
-                    wired.append(parent)
-        step.depends_on = wired
-    steps[:] = kept
-
-
 def _set_on_skill(steps: Sequence[Any], skill_name: str, name: str, value: Any) -> None:
     """把值写进指定技能的输入。已有步骤都覆盖。"""
 
@@ -4696,7 +4607,7 @@ def overlay_kept_inputs(steps: Sequence[Any], kept_steps: Optional[Sequence[Any]
 
 
 def _confirmed_holding_codes(steps: Sequence[Any]) -> List[str]:
-    """上一份计划里已经确认的持有代码。不读取数步拼过基准的 shares。"""
+    """上一份计划里取数步已确认的持有代码。不读组合步，也不读调用副本。"""
 
     codes: List[str] = []
     for step in steps or []:
@@ -4706,11 +4617,9 @@ def _confirmed_holding_codes(steps: Sequence[Any]) -> List[str]:
         else:
             inputs = step.inputs if isinstance(getattr(step, "inputs", None), dict) else {}
             skill = str(getattr(step, "skill_name", "") or "")
-        if skill != _PORTFOLIO_SKILL and "holdings" not in inputs:
+        if skill == _PORTFOLIO_SKILL:
             continue
-        for item in inputs.get("holdings") or []:
-            if not isinstance(item, dict):
-                continue
+        for item in _as_item_list(inputs.get("shares")):
             if str(item.get("status") or "") != "confirmed":
                 continue
             code = str(item.get("code") or "").strip()
@@ -5297,6 +5206,53 @@ def _seal_elements(
 
 
 
+def _without_code(value: Any, code: str) -> Any:
+    """从持有列表里拿掉已经收下的那一只基准。其它项不动。"""
+
+    wanted = str(code or "").upper()
+    if not wanted:
+        return value
+    if isinstance(value, str):
+        parts = [part for part in value.split(",") if part and part.upper() != wanted]
+        return ",".join(parts)
+    if isinstance(value, list):
+        kept: List[Any] = []
+        for item in value:
+            if isinstance(item, dict):
+                if str(item.get("code") or "").upper() == wanted:
+                    continue
+            elif str(item or "").upper() == wanted:
+                continue
+            kept.append(item)
+        return kept
+    return value
+
+
+def _drop_accepted_benchmark(steps: Sequence[Any], projected: Sequence[Dict[str, Any]]) -> None:
+    """已经写下的基准代码离开持有列表。没有收下基准时不改持有。"""
+
+    code = ""
+    for step in steps:
+        if getattr(step, "skill_name", "") != _PORTFOLIO_SKILL:
+            continue
+        code = _confirmed_benchmark_code((getattr(step, "inputs", None) or {}).get("benchmark"))
+        if code:
+            break
+    if not code:
+        return
+    for step in steps:
+        if getattr(step, "skill_name", "") == _PORTFOLIO_SKILL:
+            continue
+        inputs = getattr(step, "inputs", None)
+        if not isinstance(inputs, dict) or "shares" not in inputs:
+            continue
+        inputs["shares"] = _without_code(inputs.get("shares"), code)
+    for slot in projected:
+        if str(slot.get("name") or "") != "shares":
+            continue
+        slot["value"] = _without_code(slot.get("value"), code)
+
+
 def _confirmed_benchmark_code(value: Any) -> str:
     """从基准项取出已确认的 code。字符串只在还没包成项时用。"""
 
@@ -5317,6 +5273,31 @@ def _holding_items(steps: Sequence[Any]) -> List[Dict[str, Any]]:
         if items:
             return items
     return []
+
+
+def portfolio_call_benchmark_output(step: Any) -> str:
+    """组合步的调用输出。有基准而这一格为空时用并列，不写回用户槽。
+
+    Parameters
+    ----------
+    step : ToolStep
+        组合步。其它技能不在这里判断。
+
+    Returns
+    -------
+    str
+        槽上已有的 ``excess_only``、``tag_along`` 或 ``none``。
+        已确认基准且槽为空时是 ``tag_along``。没有基准时保持空串。
+    """
+
+    inputs = getattr(step, "inputs", None) or {}
+    raw = inputs.get("benchmark_output")
+    output = "" if raw in (None, "") else str(raw).strip()
+    if output:
+        return output
+    if _confirmed_benchmark_code(inputs.get("benchmark")):
+        return "tag_along"
+    return output
 
 
 def portfolio_fetch_codes(steps: Sequence[Any]) -> List[str]:
@@ -5631,35 +5612,6 @@ def apply_ordered_answers(
     return patches
 
 
-
-
-def _finish_portfolio_graph(steps: List[Any], query: str) -> None:
-    """超额时改后续步骤。取数代码由调用参数带上，不写回用户槽。"""
-
-    del query
-
-    portfolios = [step for step in steps if step.skill_name == _PORTFOLIO_SKILL]
-    if not portfolios:
-        return
-    excess_only = False
-    for step in portfolios:
-        benchmark = _confirmed_benchmark_code((step.inputs or {}).get("benchmark"))
-        current = str((step.inputs or {}).get("benchmark_output") or "").strip()
-        if not benchmark:
-            if not isinstance((step.inputs or {}).get("benchmark"), dict):
-                step.inputs.pop("benchmark", None)
-            step.inputs.pop("benchmark_output", None)
-            current = ""
-        if current == "excess_only":
-            excess_only = True
-    if not excess_only:
-        return
-    _drop_named_steps(steps, "qt.ai.hp.normalize")
-    for step in steps:
-        if step.skill_name != "qt.ai.hp.cum_return":
-            continue
-        if (step.inputs or {}).get("htypes") in (None, ""):
-            step.inputs["htypes"] = "excess_close"
 
 
 def _is_fallback(steps: Sequence[Any]) -> bool:

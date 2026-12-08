@@ -467,6 +467,27 @@ def align_portfolio_weights(
     return padded
 
 
+def _benchmark_slot() -> Dict[str, Any]:
+    """组合技能上的基准代码。别名收成写在这一格，不写进填槽提示词的分支。"""
+
+    spec = code_spec(required=False)
+    spec["aliases"] = {
+        "沪深300": "000300.SH",
+        "csi300": "000300.SH",
+        "hs300": "000300.SH",
+    }
+    spec["constraint"] = (
+        "Store 沪深300, csi300, and hs300 as 000300.SH. "
+        "That stored form is not an invented code. "
+        "Fill this slot only when the user places the symbol in the benchmark role: "
+        "基准, 相对, or the word benchmark. "
+        "A symbol listed beside the holdings is not the benchmark. "
+        "The word 指数 between the name and 作为基准 does not change which symbol it is. "
+        "If the user says the benchmark is not decided yet, submit null."
+    )
+    return spec
+
+
 def build_hp_portfolio_skill() -> tuple[SkillMetadata, Callable[..., dict]]:
     """构建 ``qt.ai.hp.portfolio``。默认等权，基准不参与聚合。
 
@@ -482,7 +503,7 @@ def build_hp_portfolio_skill() -> tuple[SkillMetadata, Callable[..., dict]]:
         "weights": weights_spec(),
         "mask": {"type": "object", "required": False},
         "groups": {"type": "object", "required": False},
-        "benchmark": code_spec(required=False),
+        "benchmark": _benchmark_slot(),
         "benchmark_output": {
             "type": "string",
             "required": False,

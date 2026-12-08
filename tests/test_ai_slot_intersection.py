@@ -1,0 +1,346 @@
+# coding=utf-8
+# ======================================
+# File: test_ai_slot_intersection.py
+# Author: Jackie PENG
+# Contact: jackie.pengzhao@gmail.com
+# Created: 2026-12-08
+# Desc:
+# 求交：协议键不是点到。有模型时基准以协议为准，
+# 质检只核对角色词，以及代码是否在句中或是别名收成。
+# ======================================
+
+import inspect
+import json
+import unittest
+from typing import Any, Dict, List, Optional
+
+from qteasy_ai.app import build_default_registry
+from qteasy_ai.planner import Planner
+from qteasy_ai.provider import FakeLLMProvider
+from qteasy_ai.slot_graph import _fill_graph, _fill_prompt, kernel_window
+
+
+_NOT_GIVEN = "用户未明确给出"
+_CARD_NAMES = (
+    "htype_names",
+    "shares",
+    "start",
+    "end",
+    "freq",
+    "asset_type",
+    "weights",
+    "benchmark",
+    "benchmark_output",
+    "mode",
+)
+
+
+def _card_reply() -> str:
+    """出卡协议把每个槽都写上一题。留下的只该是被拒的那些。"""
+
+    questions = [
+        {
+            "name": name,
+            "explanation": f"Need {name}.",
+            "options": [{"id": "a", "label": "a"}],
+            "open": {"label": "Other"},
+        }
+        for name in _CARD_NAMES
+    ]
+    return json.dumps({"questions": questions})
+
+
+def _pending_names(extras: Dict[str, Any]) -> List[str]:
+    """澄清卡上的槽名。"""
+
+    pending = (extras.get("clarification") or {}).get("pending") or []
+    names: List[str] = []
+    for item in pending:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "")
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _codes(value: Any) -> List[str]:
+    """项列表或逗号串里的代码。"""
+
+    if isinstance(value, str):
+        return [part for part in value.split(",") if part]
+    if isinstance(value, list):
+        found = []
+        for item in value:
+            if isinstance(item, dict):
+                code = str(item.get("code") or "")
+            else:
+                code = str(item or "")
+            if code:
+                found.append(code)
+        return found
+    return []
+
+
+def _inputs(steps: List[Any], extras: Dict[str, Any], skill_name: str) -> Dict[str, Any]:
+    """澄清前的步骤输入。出卡时读快照，否则读步骤本身。"""
+
+    for row in extras.get("accepted_steps") or []:
+        if str(row.get("skill_name") or "") == skill_name:
+            return dict(row.get("inputs") or {})
+    for step in steps:
+        if getattr(step, "skill_name", "") == skill_name:
+            return dict(getattr(step, "inputs", None) or {})
+    return {}
+
+
+class TestSlotIntersection(unittest.TestCase):
+    """有模型时基准跟协议。没有角色词不收下。启发式不扩大短语。"""
+
+    def _fill(
+        self,
+        sentence: str,
+        protocol: Optional[Dict[str, Any]],
+        *,
+        model: bool = True,
+    ):
+        replies = []
+        if model:
+            replies = [json.dumps(protocol or {}), _card_reply()]
+        planner = Planner(
+            build_default_registry(),
+            provider=FakeLLMProvider(replies=replies) if model else None,
+            env_facts={},
+        )
+        kline = planner._make_step(
+            step_id="step_1",
+            skill_name="qt.ai.data.kline",
+            inputs={},
+        )
+        portfolio = planner._make_step(
+            step_id="step_2",
+            skill_name="qt.ai.hp.portfolio",
+            inputs={},
+            depends_on=["step_1"],
+        )
+        steps, extras = _fill_graph(planner, [kline, portfolio], sentence, None, "")
+        kline_inputs = _inputs(steps, extras, "qt.ai.data.kline")
+        portfolio_inputs = _inputs(steps, extras, "qt.ai.hp.portfolio")
+        names = _pending_names(extras)
+        reasons = {}
+        debug = getattr(planner, "_fill_debug_entry", None) or {}
+        if isinstance(debug, dict):
+            reasons = dict(debug.get("reasons") or {})
+        print(" sentence:", sentence)
+        print(" protocol benchmark:", None if protocol is None else protocol.get("benchmark"))
+        print(" pending:", names)
+        print(" reasons:", reasons)
+        print(" kline shares:", _codes(kline_inputs.get("shares")))
+        print(" portfolio benchmark:", portfolio_inputs.get("benchmark"))
+        print(" portfolio benchmark_output:", portfolio_inputs.get("benchmark_output"))
+        return planner, steps, extras, kline_inputs, portfolio_inputs, names, reasons
+
+    def test_protocol_benchmark_without_a_role_is_not_kept(self) -> None:
+        """没有角色词时，协议里的基准代码或 null 都不写下，也不出卡。"""
+
+        print("\n[TestSlotIntersection] 没有角色词，协议基准不收下")
+        sentence = "600519 和 000858 做一条等权组合"
+        for raw in ("000300.SH", None):
+            _planner, _steps, _extras, kline, portfolio, names, _reasons = self._fill(
+                sentence,
+                {"benchmark": raw, "freq": None, "asset_type": None},
+            )
+            print(" raw:", raw, "shares:", _codes(kline.get("shares")))
+            self.assertNotIn("benchmark", names)
+            self.assertNotIn("benchmark", portfolio)
+            self.assertEqual(_codes(kline.get("shares")), ["600519.SH", "000858.SZ"])
+
+    def test_role_without_a_code_clarifies_only_benchmark(self) -> None:
+        """点到基准但没有代码，只澄清这一格，不走缺省。"""
+
+        print("\n[TestSlotIntersection] 只有基准一词")
+        _planner, _steps, _extras, _kline, portfolio, names, reasons = self._fill(
+            "600519 和 000858 做一条等权组合，基准",
+            {"benchmark": None},
+        )
+        print(" reason:", reasons.get("benchmark"))
+        self.assertIn("benchmark", names)
+        self.assertEqual(reasons.get("benchmark"), _NOT_GIVEN)
+        self.assertNotIn("benchmark", portfolio)
+        self.assertNotIn("benchmark_output", names)
+
+    def test_protocol_frequency_is_not_a_mention(self) -> None:
+        """句中没有频率。协议交 d 或 null 都不写成日线，也不出卡。"""
+
+        print("\n[TestSlotIntersection] 协议频率不是提及")
+        sentence = "600519 和 000858 做一条等权组合"
+        for raw in ("d", None):
+            _planner, _steps, _extras, kline, _portfolio, names, _reasons = self._fill(
+                sentence,
+                {"freq": raw},
+            )
+            print(" freq raw:", raw, "stored:", kline.get("freq"))
+            self.assertNotEqual(kline.get("freq"), "d")
+            self.assertNotIn("freq", kline)
+            self.assertNotIn("freq", names)
+
+    def test_protocol_dates_keep_the_kernel_window(self) -> None:
+        """句中没有日期。协议里的日期或 null 都不取代内核窗口。"""
+
+        print("\n[TestSlotIntersection] 未提日期走内核窗口")
+        sentence = "600519 和 000858 做一条等权组合"
+        window = kernel_window()
+        for protocol in (
+            {"start": None, "end": None},
+            {"start": "20200101", "end": "20201231"},
+        ):
+            planner, _steps, _extras, kline, _portfolio, names, _reasons = self._fill(
+                sentence,
+                protocol,
+            )
+            record = {
+                str(item.get("name")): item
+                for item in (getattr(planner, "_fill_record", {}) or {}).get("slots") or []
+            }
+            print(" protocol:", protocol, "window:", kline.get("start"), kline.get("end"))
+            print(" sources:", record.get("start"), record.get("end"))
+            self.assertEqual(kline.get("start"), window["start"])
+            self.assertEqual(kline.get("end"), window["end"])
+            self.assertEqual(record["start"]["source"], "default")
+            self.assertEqual(record["end"]["source"], "default")
+            self.assertNotIn("start", names)
+            self.assertNotIn("end", names)
+
+    def test_protocol_shares_are_not_accepted_when_unnamed(self) -> None:
+        """句中没有代码。协议交来的两只不收下，出持有卡。"""
+
+        print("\n[TestSlotIntersection] 未点到的协议代码不收下")
+        _planner, _steps, _extras, kline, _portfolio, names, _reasons = self._fill(
+            "做一条等权组合",
+            {"shares": "600519.SH,000858.SZ"},
+        )
+        print(" shares:", _codes(kline.get("shares")), "pending:", names)
+        self.assertIn("shares", names)
+        self.assertEqual(_codes(kline.get("shares")), [])
+
+    def test_hs300_beside_holdings_is_not_the_benchmark(self) -> None:
+        """没有角色词时，协议把沪深300 收成代码也不写下基准。"""
+
+        print("\n[TestSlotIntersection] 并列的沪深300 仍是持有")
+        sentence = "600519 和 沪深300 做一条等权组合"
+        for raw in ("000300.SH", None):
+            _planner, _steps, _extras, kline, portfolio, names, _reasons = self._fill(
+                sentence,
+                {"benchmark": raw},
+            )
+            print(" raw:", raw, "shares:", _codes(kline.get("shares")))
+            self.assertNotIn("benchmark", names)
+            self.assertNotIn("benchmark", portfolio)
+            self.assertIn("000300.SH", _codes(kline.get("shares")))
+            self.assertIn("600519.SH", _codes(kline.get("shares")))
+
+    def test_protocol_accepts_the_alias_in_the_benchmark_role(self) -> None:
+        """角色词指向沪深300 时，收下协议里的收成代码，并从持有列表拿走。"""
+
+        print("\n[TestSlotIntersection] 以沪深300指数作为基准")
+        sentence = "600519 和 000858 做一条等权组合，以沪深300指数作为基准"
+        _planner, _steps, _extras, kline, portfolio, names, _reasons = self._fill(
+            sentence,
+            {"benchmark": "000300.SH"},
+        )
+        print(" shares:", _codes(kline.get("shares")), "benchmark:", portfolio.get("benchmark"))
+        self.assertNotIn("benchmark", names)
+        self.assertEqual(portfolio.get("benchmark"), "000300.SH")
+        self.assertNotIn("000300.SH", _codes(kline.get("shares")))
+        self.assertEqual(_codes(kline.get("shares")), ["600519.SH", "000858.SZ"])
+
+    def test_protocol_keeps_the_code_inside_the_role_phrase(self) -> None:
+        """短语里的那一只才是基准。句末另有的沪深300 留在持有项里。"""
+
+        print("\n[TestSlotIntersection] 短语里的代码不被句末别名换掉")
+        sentence = "以 000905.SH 指数作为基准，顺便看沪深300"
+        _planner, _steps, _extras, kline, portfolio, names, _reasons = self._fill(
+            sentence,
+            {"benchmark": "000905.SH"},
+        )
+        print(" shares:", _codes(kline.get("shares")), "benchmark:", portfolio.get("benchmark"))
+        self.assertNotIn("benchmark", names)
+        self.assertEqual(portfolio.get("benchmark"), "000905.SH")
+        self.assertNotIn("000905.SH", _codes(kline.get("shares")))
+        self.assertIn("000300.SH", _codes(kline.get("shares")))
+
+    def test_undecided_benchmark_clarifies_and_keeps_the_holding(self) -> None:
+        """用户说基准还没定。协议 null 只澄清基准，沪深300 仍是持有。"""
+
+        print("\n[TestSlotIntersection] 基准还没定")
+        sentence = "基准还没定，先看 600519 和 沪深300"
+        _planner, _steps, _extras, kline, portfolio, names, reasons = self._fill(
+            sentence,
+            {"benchmark": None},
+        )
+        print(" reason:", reasons.get("benchmark"), "shares:", _codes(kline.get("shares")))
+        self.assertIn("benchmark", names)
+        self.assertEqual(reasons.get("benchmark"), _NOT_GIVEN)
+        self.assertNotIn("benchmark", portfolio)
+        self.assertIn("000300.SH", _codes(kline.get("shares")))
+        self.assertIn("600519.SH", _codes(kline.get("shares")))
+
+    def test_relative_hs300_without_a_model_uses_the_existing_phrase(self) -> None:
+        """无模型的「相对沪深300」仍走现有短语，不靠新句子。"""
+
+        print("\n[TestSlotIntersection] 无模型相对沪深300")
+        sentence = "600519 和 000858 做一条等权组合，相对沪深300"
+        _planner, _steps, _extras, kline, portfolio, names, _reasons = self._fill(
+            sentence,
+            None,
+            model=False,
+        )
+        print(" shares:", _codes(kline.get("shares")), "benchmark:", portfolio.get("benchmark"))
+        self.assertNotIn("benchmark", names)
+        self.assertEqual(portfolio.get("benchmark"), "000300.SH")
+        self.assertNotIn("000300.SH", _codes(kline.get("shares")))
+        self.assertEqual(_codes(kline.get("shares")), ["600519.SH", "000858.SZ"])
+
+    def test_new_sentences_are_not_parsed_without_a_model(self) -> None:
+        """「以……指数作为基准」不进启发式。无模型不把沪深300 收成基准。"""
+
+        print("\n[TestSlotIntersection] 无模型不理解新句子")
+        sentence = "600519 和 000858 做一条等权组合，以沪深300指数作为基准"
+        _planner, _steps, _extras, kline, portfolio, names, _reasons = self._fill(
+            sentence,
+            None,
+            model=False,
+        )
+        print(" shares:", _codes(kline.get("shares")), "benchmark:", portfolio.get("benchmark"))
+        self.assertNotEqual(portfolio.get("benchmark"), "000300.SH")
+        self.assertIn("000300.SH", _codes(kline.get("shares")))
+
+    def test_fill_prompt_carries_the_benchmark_contract(self) -> None:
+        """角色规则和别名在组合技能的合同上，填槽提示词只是把它带出来。"""
+
+        print("\n[TestSlotIntersection] 提示词来自基准合同")
+        planner, _steps, _extras, _kline, _portfolio, _names, _reasons = self._fill(
+            "600519 和 000858 做一条等权组合",
+            {"benchmark": None},
+        )
+        schema = planner.registry.get_metadata("qt.ai.hp.portfolio").inputs_schema["benchmark"]
+        prompt = planner.provider.prompts[0]
+        print(" aliases:", schema.get("aliases"))
+        print(" constraint:", schema.get("constraint"))
+        print(" prompt has alias:", "沪深300" in prompt and "000300.SH" in prompt)
+        self.assertEqual(schema.get("aliases", {}).get("沪深300"), "000300.SH")
+        self.assertEqual(schema.get("aliases", {}).get("csi300"), "000300.SH")
+        self.assertEqual(schema.get("aliases", {}).get("hs300"), "000300.SH")
+        constraint = str(schema.get("constraint") or "")
+        self.assertIn("基准", constraint)
+        self.assertIn("相对", constraint)
+        self.assertIn("指数", constraint)
+        self.assertNotIn("Do not invent or repair", constraint)
+        self.assertIn("沪深300", prompt)
+        self.assertIn("000300.SH", prompt)
+        self.assertIn("基准", prompt)
+        self.assertNotIn("沪深300", inspect.getsource(_fill_prompt))
+
+
+if __name__ == "__main__":
+    unittest.main()

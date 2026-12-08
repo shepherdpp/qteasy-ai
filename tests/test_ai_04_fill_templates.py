@@ -20,10 +20,11 @@ from qteasy_ai.provider import FakeLLMProvider
 from qteasy_ai.slot_graph import (
     _author_clarification,
     _fill_graph,
-    _finish_portfolio_graph,
     _model_fill_candidates,
     _static_fill_candidates,
+    committed_benchmark_role,
     kernel_window,
+    portfolio_call_benchmark_output,
 )
 
 _EQUAL = "600519 和 000858 做一条等权组合"
@@ -165,14 +166,23 @@ class TestAi04FillTemplates(unittest.TestCase):
 
         tag = _plan(_TAG)
         tag_portfolio = _inputs(tag, "qt.ai.hp.portfolio")
+        tag_kline = _inputs(tag, "qt.ai.data.kline")
+        tag_step = next(step for step in tag.steps if step.skill_name == "qt.ai.hp.portfolio")
+        tag_codes = [item.get("code") for item in (tag_kline.get("shares") or [])]
+        tag_call = portfolio_call_benchmark_output(tag_step)
+        tag_role = committed_benchmark_role(tag_portfolio)
         print(" tag skills:", _skills(tag), "benchmark:", _codes(tag_portfolio.get("benchmark")))
         print(" tag mode:", tag_portfolio.get("mode"), "weights:", tag_portfolio.get("weights"))
-        print(" tag output:", tag_portfolio.get("benchmark_output"))
+        print(" tag slot:", tag_portfolio.get("benchmark_output"), "call:", tag_call, "role:", tag_role)
+        print(" tag shares:", tag_codes)
         self.assertEqual(_skills(tag), _CHAIN)
         self.assertIn("000300.SH", _codes(tag_portfolio.get("benchmark")))
         self.assertEqual(tag_portfolio.get("mode"), "equal")
         self.assertNotIn("weights", tag_portfolio)
-        self.assertEqual(tag_portfolio.get("benchmark_output"), "tag_along")
+        self.assertNotIn("benchmark_output", tag_portfolio)
+        self.assertEqual(tag_call, "tag_along")
+        self.assertEqual(tag_role, ("000300.SH", "beside"))
+        self.assertNotIn("000300.SH", tag_codes)
 
         excess = _plan(_EXCESS)
         excess_portfolio = _inputs(excess, "qt.ai.hp.portfolio")
@@ -450,7 +460,6 @@ class TestAi04FillTemplates(unittest.TestCase):
             _fill_graph,
             _model_fill_candidates,
             _static_fill_candidates,
-            _finish_portfolio_graph,
             _author_clarification,
         )
         for func in functions:

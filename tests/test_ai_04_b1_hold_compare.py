@@ -539,7 +539,7 @@ class TestAi04B1HoldCompare(unittest.TestCase):
         print(" card excess skills:", _skills(excess_plan), excess_plan.steps[1].inputs.get("benchmark_output"))
         print(" card tag skills:", _skills(tag_plan), tag_plan.steps[1].inputs.get("benchmark_output"))
         self.assertEqual(excess_plan.steps[1].inputs.get("benchmark_output"), "excess_only")
-        self.assertNotIn("qt.ai.hp.normalize", _skills(excess_plan))
+        self.assertIn("qt.ai.hp.normalize", _skills(excess_plan))
         self.assertEqual(tag_plan.steps[1].inputs.get("benchmark_output"), "tag_along")
 
         opened = [

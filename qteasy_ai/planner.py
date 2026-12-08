@@ -1435,7 +1435,7 @@ class Planner:
             schema = {}
         kept: Dict[str, Any] = {}
         for key, value in raw.items():
-            if str(key) in {"mode", "holdings"}:
+            if str(key) == "mode":
                 continue
             spec = schema.get(key)
             if isinstance(spec, dict) and is_user_slot_spec(spec):
@@ -1681,7 +1681,6 @@ class Planner:
         skill_name: str,
         inputs: Dict[str, Any],
         depends_on: Optional[List[str]] = None,
-        slot_decls: Optional[Dict[str, Any]] = None,
     ) -> ToolStep:
         """构造带 registry 元数据的 ToolStep。"""
 
@@ -1703,7 +1702,6 @@ class Planner:
             run_if="",
             on_fail="stop",
             retry_limit=0,
-            slot_decls=dict(slot_decls or {}),
         )
 
     @staticmethod
