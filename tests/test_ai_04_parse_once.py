@@ -566,13 +566,17 @@ class TestAi04ParseOnce(unittest.TestCase):
         self.assertIn("Do not fetch it", system)
         self.assertIn("new: this sentence starts a new plan.", system)
         self.assertIn(
-            "revise: the outline already has a plan that has not run, and this sentence changes it.",
+            "status pending on that plan line, and this sentence changes it. Copy plan_id and job from that line.",
             system,
         )
         self.assertIn(
-            "run: the outline already has a plan that has not run, and this sentence asks to run it.",
+            "Write relation run together with that line's plan_id and job.",
             system,
         )
+        self.assertIn("executed or closed, do not write run", system)
+        self.assertIn("Outline lines are a dialogue record", system)
+        self.assertIn("未回答 means that question was not answered.", system)
+        self.assertIn("其余部分像持有对比。请确认下面这句开放图。", system)
         self.assertIn(
             'abandon: this sentence abandons the current plan that has not run. Then job is "", candidates is [], and open_intent is "".',
             system,

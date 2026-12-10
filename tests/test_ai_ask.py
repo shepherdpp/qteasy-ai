@@ -487,7 +487,7 @@ class TestAiAskEngine(unittest.TestCase):
         self.assertNotIn("strategy_meta", generic_payload["sources"])
 
     def test_history_index_lists_successful_ask_cards_only(self) -> None:
-        """只有 Ask 时轮次与现在一致；未写完的澄清占一轮，结果卡不占轮次。"""
+        """只有 Ask 时轮次与现在一致。计划轮带上结果正文，不另占一轮，也不抄卡片正文。"""
 
         print("\n[TestAiAskEngine] 成功 Ask 与未写完的计划轮次")
         from qteasy_ai.ask_engine import build_ask_history_index, render_session_outline
@@ -566,24 +566,28 @@ class TestAiAskEngine(unittest.TestCase):
             {"kind": "result", "text": _RESULT_BODY, "payload": {}},
         ] + ask_only[5:]
         mixed = build_ask_history_index(with_clarify, self.kb)
+        mixed_outline = render_session_outline(mixed, fidelity="context")
         print(
             " mixed turns:",
-            [(card.turn, card.kind, card.user_text, card.answer_text) for card in mixed],
+            [(card.turn, card.kind, card.user_text, card.result_text, card.plan_line) for card in mixed],
         )
+        print(" mixed outline:\n", mixed_outline)
         self.assertEqual(
             [(card.turn, card.kind, card.card_id, card.user_text, card.answer_text) for card in mixed],
             [
                 (1, "ask", "common_errors_nan", "停牌", _NAN_ANSWER),
                 (1, "ask", "backtest_intro", "停牌", _NAN_ANSWER),
-                (2, "plan", "", "回测茅台但日期还没说", _CLARIFY_BODY),
+                (2, "plan", "", "回测茅台但日期还没说", ""),
                 (3, "ask", "data_three_entries", "三入口", _DATA_ANSWER),
             ],
         )
         self.assertEqual(mixed[2].title, "")
         self.assertEqual(mixed[2].summary, "")
+        self.assertEqual(mixed[2].result_text, _RESULT_BODY)
+        self.assertIn(f"result: {_RESULT_BODY}", mixed_outline)
+        self.assertNotIn(_CLARIFY_BODY, mixed_outline)
         mixed_blob = " ".join(card.user_text + card.answer_text + card.card_id for card in mixed)
         print(" withheld from mixed rows:", mixed_blob)
-        self.assertNotIn(_RESULT_BODY, mixed_blob)
         self.assertNotIn("这句失败了", mixed_blob)
         self.assertNotIn("missing_card", mixed_blob)
 
@@ -591,7 +595,7 @@ class TestAiAskEngine(unittest.TestCase):
         """同一条用户句后面的连续澄清和计划卡折成一张计划卡。"""
 
         print("\n[TestAiAskEngine] 控件交卷同一用户句只占一轮")
-        from qteasy_ai.ask_engine import build_ask_history_index
+        from qteasy_ai.ask_engine import build_ask_history_index, render_session_outline
 
         ready = [
             {"kind": "user_text", "text": "回测茅台但日期还没说", "payload": {}},
@@ -599,17 +603,17 @@ class TestAiAskEngine(unittest.TestCase):
             {"kind": "plan_ready", "text": _PLAN_READY_BODY, "payload": {"plan_id": "p1"}},
         ]
         ready_index = build_ask_history_index(ready, self.kb)
-        ready_blob = " ".join(
-            card.user_text + card.answer_text + card.card_id for card in ready_index
-        )
-        print(" ready index:", [(card.turn, card.kind, card.answer_text) for card in ready_index])
-        print(" ready blob:", ready_blob)
+        ready_outline = render_session_outline(ready_index, fidelity="context")
+        print(" ready index:", [(card.turn, card.kind, card.plan_line) for card in ready_index])
+        print(" ready outline:\n", ready_outline)
         self.assertEqual(len(ready_index), 1)
         self.assertEqual(ready_index[0].kind, "plan")
         self.assertEqual(ready_index[0].card_id, "")
         self.assertEqual(ready_index[0].user_text, "回测茅台但日期还没说")
-        self.assertEqual(ready_index[0].answer_text, _PLAN_READY_BODY)
-        self.assertNotIn(_CLARIFY_BODY, ready_blob)
+        self.assertEqual(ready_index[0].plan_line, "plan: p1 pending")
+        self.assertEqual(ready_index[0].answer_text, "")
+        self.assertNotIn(_PLAN_READY_BODY, ready_outline)
+        self.assertNotIn(_CLARIFY_BODY, ready_outline)
 
         clarified = [
             {"kind": "user_text", "text": "回测茅台但日期还没说", "payload": {}},
@@ -617,19 +621,18 @@ class TestAiAskEngine(unittest.TestCase):
             {"kind": "clarify", "text": "CLARIFY-SECOND", "payload": {}},
         ]
         clarify_index = build_ask_history_index(clarified, self.kb)
-        clarify_blob = " ".join(
-            card.user_text + card.answer_text + card.card_id for card in clarify_index
-        )
+        clarify_outline = render_session_outline(clarify_index, fidelity="context")
         print(
             " clarify index:",
-            [(card.turn, card.kind, card.answer_text) for card in clarify_index],
+            [(card.turn, card.kind, card.clarify_lines) for card in clarify_index],
         )
-        print(" clarify blob:", clarify_blob)
+        print(" clarify outline:\n", clarify_outline)
         self.assertEqual(len(clarify_index), 1)
         self.assertEqual(clarify_index[0].kind, "plan")
         self.assertEqual(clarify_index[0].card_id, "")
-        self.assertEqual(clarify_index[0].answer_text, "CLARIFY-SECOND")
-        self.assertNotIn("CLARIFY-FIRST", clarify_blob)
+        self.assertEqual(clarify_index[0].clarify_lines, ())
+        self.assertNotIn("CLARIFY-FIRST", clarify_outline)
+        self.assertNotIn("CLARIFY-SECOND", clarify_outline)
 
     def test_same_plan_id_stays_one_turn_after_replace(self) -> None:
         """同一 plan_id 就地替换后仍是一轮；不同 plan_id 各带自己的用户句才是两轮。"""
@@ -654,10 +657,11 @@ class TestAiAskEngine(unittest.TestCase):
         )
         print(
             " replaced index:",
-            [(card.user_text, card.answer_text) for card in replaced_index],
+            [(card.user_text, card.plan_line) for card in replaced_index],
         )
         self.assertEqual(len(replaced_index), 1)
-        self.assertEqual(replaced_index[0].answer_text, "PLAN-SECOND")
+        self.assertEqual(replaced_index[0].plan_line, "plan: p1 pending")
+        self.assertEqual(replaced_index[0].answer_text, "")
         self.assertEqual(replaced_index[0].user_text, "回测茅台")
         self.assertNotEqual(replaced_index[0].user_text, "把窗口改成三年")
 
@@ -674,10 +678,10 @@ class TestAiAskEngine(unittest.TestCase):
             [(card.turn, card.user_text, card.answer_text) for card in distinct_index],
         )
         self.assertEqual(
-            [(card.turn, card.user_text, card.answer_text) for card in distinct_index],
+            [(card.turn, card.user_text, card.plan_line) for card in distinct_index],
             [
-                (1, "回测茅台", "PLAN-P1"),
-                (2, "对比两只", "PLAN-P2"),
+                (1, "回测茅台", "plan: p1 pending"),
+                (2, "对比两只", "plan: p2 pending"),
             ],
         )
 
@@ -704,19 +708,20 @@ class TestAiAskEngine(unittest.TestCase):
         self.assertEqual([(card.turn, card.kind) for card in index], [(n, "plan") for n in range(1, 7)])
         context = render_session_outline(index, fidelity="context")
         print(" context outline:\n", context)
-        self.assertIn("USER-6-" + ("甲" * 100), context)
-        self.assertIn("Answer shown: PLAN-6-HEAD" + ("乙" * 280) + "PLAN-6-TAIL", context)
-        self.assertIn("PLAN-6-TAIL", context)
+        self.assertIn("user: USER-6-" + ("甲" * 100), context)
+        self.assertIn("plan: p6 pending", context)
+        self.assertIn("plan: p2 pending", context)
+        self.assertNotIn("PLAN-6-TAIL", context)
         self.assertNotIn("PLAN-2-TAIL", context)
-        self.assertIn(
-            "turn 2 | User: " + ("USER-2-" + ("甲" * 100))[:40] + " | Lead: ",
-            context,
-        )
+        self.assertIn("user: " + ("USER-2-" + ("甲" * 100))[:40], context)
+        self.assertNotIn("user: USER-2-" + ("甲" * 100), context)
         promoted = render_session_outline(index, fidelity="context", promoted_turns=[2])
         print(" promoted outline has turn 2 tail:", "PLAN-2-TAIL" in promoted)
-        print(" promoted outline has turn 6 tail:", "PLAN-6-TAIL" in promoted)
-        self.assertIn("Answer shown: PLAN-2-HEAD" + ("乙" * 280) + "PLAN-2-TAIL", promoted)
-        self.assertIn("PLAN-6-TAIL", promoted)
+        print(" promoted outline has full turn 2 user:", "user: USER-2-" + ("甲" * 100) in promoted)
+        self.assertNotIn("PLAN-2-TAIL", promoted)
+        self.assertIn("user: USER-2-" + ("甲" * 100), promoted)
+        self.assertIn("plan: p2 pending", promoted)
+        self.assertIn("plan: p6 pending", promoted)
         topic = render_session_outline(index, fidelity="topic")
         print(" topic outline:\n", topic)
         self.assertNotIn("Answer shown:", topic)
@@ -1194,12 +1199,15 @@ class TestAiAskEngine(unittest.TestCase):
             print(" menu ids:", sorted(menu_ids))
             print(" card has plan body:", _PLAN_READY_BODY in card_prompt)
             print(" writer has plan body:", _PLAN_READY_BODY in writer_prompt)
+            print(" card has plan line:", "plan: p-ref pending" in card_prompt)
             print(" sources:", third.get("sources"))
             self._assert_no_plan_execution(third)
-            self.assertIn(f"Answer shown: {_PLAN_READY_BODY}", card_prompt)
-            self.assertIn("User: 回测这份计划用最近三年", card_prompt)
-            self.assertIn(f"Answer shown: {_PLAN_READY_BODY}", writer_prompt)
-            self.assertIn("User: 回测这份计划用最近三年", writer_prompt)
+            self.assertIn("user: 回测这份计划用最近三年", card_prompt)
+            self.assertIn("plan: p-ref pending", card_prompt)
+            self.assertNotIn(_PLAN_READY_BODY, card_prompt)
+            self.assertIn("user: 回测这份计划用最近三年", writer_prompt)
+            self.assertIn("plan: p-ref pending", writer_prompt)
+            self.assertNotIn(_PLAN_READY_BODY, writer_prompt)
             self.assertEqual(
                 menu_ids,
                 {

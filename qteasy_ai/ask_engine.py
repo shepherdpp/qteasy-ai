@@ -303,6 +303,7 @@ class AskHistoryCard:
     """一轮会话里的一张卡：成功 Ask，或一张计划卡。
 
     点卡和作家只在指代或 prior 时看到滚动提纲。
+    计划卡的问句、计划行和结果正文分开存放，不把计划就绪卡的正文放进 ``answer_text``。
     """
 
     turn: int
@@ -312,6 +313,9 @@ class AskHistoryCard:
     summary: str
     user_text: str
     answer_text: str
+    clarify_lines: Tuple[str, ...] = ()
+    plan_line: str = ""
+    result_text: str = ""
 
 
 def _user_text_spans(
@@ -378,15 +382,179 @@ def _ask_cards_in_span(
     return found
 
 
-def _last_visible_text(rows: Sequence[Mapping[str, Any]], kind: str) -> Optional[str]:
-    """区间里该种类最后一张卡的正文。没有这种卡时返回 None。"""
+_JOB_NOTICE_RE = re.compile(r"(?:任务|Task)\s+([A-Za-z0-9_.]+)")
+_PLAN_CARD_KINDS = frozenset({"clarify", "plan_ready", "result"})
 
-    text: Optional[str] = None
+
+def _row_payload(row: Mapping[str, Any]) -> Mapping[str, Any]:
+    """一条消息的载荷。不是字典时当作空。"""
+
+    payload = row.get("payload")
+    if isinstance(payload, Mapping):
+        return payload
+    return {}
+
+
+def _plan_status_by_id(messages: Sequence[Mapping[str, Any]]) -> Dict[str, str]:
+    """按计划号看整段消息。成功优先于失败和跳过。不读 ``executed``。"""
+
+    success = set()
+    failed = set()
+    skipped = set()
+    seen = set()
+    for row in messages or []:
+        if not isinstance(row, Mapping):
+            continue
+        payload = _row_payload(row)
+        plan_id = str(payload.get("plan_id") or "").strip()
+        if not plan_id:
+            continue
+        kind = str(row.get("kind") or "")
+        status = str(payload.get("status") or "")
+        if kind in _PLAN_CARD_KINDS:
+            seen.add(plan_id)
+        if kind == "result" and status == "success":
+            success.add(plan_id)
+        elif kind == "result" and status == "failed":
+            failed.add(plan_id)
+        elif kind in {"clarify", "plan_ready"} and status == "skipped":
+            skipped.add(plan_id)
+    statuses: Dict[str, str] = {}
+    for plan_id in seen | success | failed | skipped:
+        if plan_id in success:
+            statuses[plan_id] = "executed"
+        elif plan_id in failed or plan_id in skipped:
+            statuses[plan_id] = "closed"
+        else:
+            statuses[plan_id] = "pending"
+    return statuses
+
+
+def _question_prompts(payload: Mapping[str, Any]) -> List[str]:
+    """题干只来自 ``pending`` 或 ``confirm_prompt``。"""
+
+    prompts: List[str] = []
+    pending = payload.get("pending")
+    if isinstance(pending, list):
+        for item in pending:
+            if not isinstance(item, Mapping):
+                continue
+            prompt = str(item.get("prompt") or "").strip()
+            if prompt:
+                prompts.append(prompt)
+    if prompts:
+        return prompts
+    confirm = str(payload.get("confirm_prompt") or "").strip()
+    return [confirm] if confirm else []
+
+
+def _answer_shown(item: Mapping[str, Any]) -> str:
+    """用户看见的答句。标签优先于提交值。"""
+
+    return str(item.get("answer_label") or "").strip() or str(item.get("answer") or "").strip()
+
+
+def _clarify_lines_for(row: Mapping[str, Any]) -> List[str]:
+    """一张澄清卡上的问句和答句。跳过一律是未回答，不读卡片正文。"""
+
+    payload = _row_payload(row)
+    if str(payload.get("status") or "") == "skipped":
+        prompts = []
+        answers = payload.get("answers")
+        if isinstance(answers, list):
+            for item in answers:
+                if not isinstance(item, Mapping):
+                    continue
+                prompt = str(item.get("prompt") or "").strip()
+                if prompt:
+                    prompts.append(prompt)
+        if not prompts:
+            prompts = _question_prompts(payload)
+        return [f"{prompt} / 未回答" for prompt in prompts]
+    answers = payload.get("answers")
+    if isinstance(answers, list) and any(isinstance(item, Mapping) for item in answers):
+        lines: List[str] = []
+        for item in answers:
+            if not isinstance(item, Mapping):
+                continue
+            prompt = str(item.get("prompt") or "").strip()
+            shown = _answer_shown(item)
+            if prompt and shown:
+                lines.append(f"{prompt} / {shown}")
+            elif prompt:
+                lines.append(f"{prompt} / 未回答")
+            elif shown:
+                lines.append(shown)
+        return lines
+    shown = _answer_shown(payload)
+    prompts = _question_prompts(payload)
+    if not prompts:
+        return [shown] if shown else []
+    if not shown:
+        return [f"{prompt} / 未回答" for prompt in prompts]
+    return [f"{prompt} / {shown}" for prompt in prompts]
+
+
+def _job_in_span(rows: Sequence[Mapping[str, Any]]) -> str:
+    """本轮的 Job。优先 ``stage_id=match``，否则取对上「任务 / Task」的那条。"""
+
+    matched = ""
+    patterned = ""
     for row in rows:
-        if str(row.get("kind") or "") != kind:
+        if str(row.get("kind") or "") != "mode_notice":
+            continue
+        found = _JOB_NOTICE_RE.search(str(row.get("text") or ""))
+        if found is None:
+            continue
+        stage = str(_row_payload(row).get("stage_id") or "")
+        if stage == "match":
+            matched = found.group(1)
+        else:
+            patterned = found.group(1)
+    return matched or patterned
+
+
+def _span_plan_id(rows: Sequence[Mapping[str, Any]]) -> str:
+    """本轮计划号。计划就绪优先，其次结果，其次澄清卡。"""
+
+    ready = ""
+    result = ""
+    clarify = ""
+    for row in rows:
+        plan_id = str(_row_payload(row).get("plan_id") or "").strip()
+        if not plan_id:
+            continue
+        kind = str(row.get("kind") or "")
+        if kind == "plan_ready":
+            ready = plan_id
+        elif kind == "result":
+            result = plan_id
+        elif kind == "clarify":
+            clarify = plan_id
+    return ready or result or clarify
+
+
+def _span_result_text(rows: Sequence[Mapping[str, Any]]) -> str:
+    """本轮用户看见的最后一份结果正文。"""
+
+    text = ""
+    for row in rows:
+        if str(row.get("kind") or "") != "result":
             continue
         text = str(row.get("text") or "")
     return text
+
+
+def _plan_line(plan_id: str, job: str, status: str) -> str:
+    """计划行只留计划号、Job 和状态。没有计划号就不出这一行。"""
+
+    if not plan_id:
+        return ""
+    parts = [plan_id]
+    if job:
+        parts.append(job)
+    parts.append(status or "pending")
+    return "plan: " + " ".join(parts)
 
 
 def build_ask_history_index(
@@ -396,10 +564,10 @@ def build_ask_history_index(
     """从 ``messages[]`` 现算一轮一条用户句的索引。
 
     每个 ``user_text`` 区间只决定一次。能查到库的 Ask 占一轮，同一轮可以有多张卡。
-    没有成功 Ask 时，最后一张 ``plan_ready`` 成一张计划卡；再没有时，最后一张
-    ``clarify`` 成一张计划卡。没有用户句的碎片、失败 Ask、``result``、
-    ``error``、``executing``、``mode_notice`` 不占轮次。不按 ``plan_id`` 合并，
-    不读 ``payload``。不读 session 对象。
+    没有成功 Ask 时，区间里有澄清、计划就绪或结果，就成一张计划卡。问句和答句来自
+    澄清载荷，计划号、Job 和状态来自计划号在整段消息里的事实，结果用结果卡正文。
+    没有用户句的碎片、失败 Ask、``error``、``executing`` 不占轮次。``result`` 附在
+    同一轮，不另占一轮。不按 ``plan_id`` 合并。不读 session 对象。
 
     Parameters
     ----------
@@ -415,6 +583,7 @@ def build_ask_history_index(
     """
 
     cards: List[AskHistoryCard] = []
+    statuses = _plan_status_by_id(messages)
     turn = 0
     for user_text, rows in _user_text_spans(messages):
         ask_cards = _ask_cards_in_span(rows, knowledge_base, user_text)
@@ -433,11 +602,14 @@ def build_ask_history_index(
                 for card in ask_cards
             )
             continue
-        answer = _last_visible_text(rows, "plan_ready")
-        if answer is None:
-            answer = _last_visible_text(rows, "clarify")
-        if answer is None:
+        if not any(str(row.get("kind") or "") in _PLAN_CARD_KINDS for row in rows):
             continue
+        clarify_lines: List[str] = []
+        for row in rows:
+            if str(row.get("kind") or "") != "clarify":
+                continue
+            clarify_lines.extend(_clarify_lines_for(row))
+        plan_id = _span_plan_id(rows)
         turn += 1
         cards.append(
             AskHistoryCard(
@@ -447,7 +619,10 @@ def build_ask_history_index(
                 title="",
                 summary="",
                 user_text=user_text,
-                answer_text=answer,
+                answer_text="",
+                clarify_lines=tuple(clarify_lines),
+                plan_line=_plan_line(plan_id, _job_in_span(rows), statuses.get(plan_id, "pending")),
+                result_text=_span_result_text(rows),
             )
         )
     return cards
@@ -476,6 +651,32 @@ def _named_turn_blocks(cards: Sequence[AskHistoryCard]) -> List[AskHistoryCard]:
     return blocks
 
 
+def _render_plan_outline(block: AskHistoryCard, *, age: int, full: bool) -> List[str]:
+    """计划轮四行。计划行不截断。用户句、问句和结果沿用现有年龄档。"""
+
+    if full:
+        user_limit = None
+        text_limit = None
+    elif age <= 3:
+        user_limit = 80
+        text_limit = 200
+    else:
+        user_limit = 40
+        text_limit = 60
+    user = block.user_text if user_limit is None else _clip(block.user_text, user_limit)
+    lines = [f"turn {block.turn}", f"user: {user}"]
+    for line in block.clarify_lines:
+        shown = line if text_limit is None else _clip(line, text_limit)
+        lines.append(f"clarify: {shown}")
+    if block.plan_line:
+        lines.append(block.plan_line)
+    result = str(block.result_text or "").strip()
+    if result:
+        shown_result = result if text_limit is None else _clip(result, text_limit)
+        lines.append(f"result: {shown_result}")
+    return lines
+
+
 def _render_turn_outline(
         block: AskHistoryCard,
         *,
@@ -485,6 +686,8 @@ def _render_turn_outline(
 ) -> List[str]:
     """一轮提纲。定主题不放答文全文；点卡和作家近详远略。"""
 
+    if block.kind == "plan" and fidelity == "context":
+        return _render_plan_outline(block, age=age, full=full)
     items = _numbered_items(block.answer_text)
     if fidelity == "topic":
         lines = [f"turn {block.turn}", f"User: {_clip(block.user_text, 40)}"]

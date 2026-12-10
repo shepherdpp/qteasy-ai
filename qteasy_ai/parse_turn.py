@@ -65,12 +65,17 @@ Fields:
 - candidates: an array of {id, label, detail}. Each id comes from the Official jobs list. label and detail use the same language as the user sentence. Do not include open or abandon. Do not make job and candidates both non-empty. [] when job is an official id. When job is "", include the few closest official Jobs.
 - relation is one of:
   - new: this sentence starts a new plan.
-  - revise: the outline already has a plan that has not run, and this sentence changes it.
-  - run: the outline already has a plan that has not run, and this sentence asks to run it.
+  - revise: status pending on that plan line, and this sentence changes it. Copy plan_id and job from that line.
+  - run: status pending on that plan line, and this sentence asks to run it. Write relation run together with that line's plan_id and job. clarification_text is "" and candidates is [].
   - abandon: this sentence abandons the current plan that has not run. Then job is "", candidates is [], and open_intent is "".
   - "": the sentence and the outline do not show which of the above it is.
 - plan_id: "" or a plan id already present in the materials.
 - fetch: "" unless one earlier turn or one plan in the outline is not complete enough. Only then use turn:<n> or plan:<id>. The current sentence is already in User sentence. Do not fetch it.
+
+When the plan line status is executed or closed, do not write run for that plan. Doing it again is relation new.
+When job is "", clarification_text is one question. Put choices only in candidates and open_intent. Do not restate the outline. Do not tell the user to say "run this plan" or press Confirm.
+
+Outline lines are a dialogue record, not the current user sentence. Write relation from the plan line status. Do not copy these lines into clarification_text. 未回答 means that question was not answered.
 
 Do not include slot values, steps, or flags.
 
