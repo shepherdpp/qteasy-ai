@@ -584,7 +584,7 @@ class QteasyAssistant:
         """Ask 目标态：LLMClient + KnowledgeBase 问答，不执行 skill。
 
         不调用 PlanExecutor，不写入 ``runs/``。``persist`` / ``keep`` 被忽略。
-        有 ``session_id`` 时从 ``messages[]`` 现算成功 Ask 的一句话索引并传给引擎。
+        有 ``session_id`` 时，索引用本句写入之前的 ``messages[]``。正在问的这句不进自己的提纲。
         引擎不读 session。成功后仍把 ``ask_focus`` 写在 Ask 卡上供查看。不建 Task。
         若仍需审阅可执行步骤，请使用 ``preview()`` 或 ``plan()``。
 
@@ -627,11 +627,16 @@ class QteasyAssistant:
                 str(last.get("kind") or "") == "user_text"
                 and str(last.get("text") or "").strip() == str(query or "").strip()
             )
-            if not already:
+            prior_messages = [
+                dict(item) for item in (session.messages or []) if isinstance(item, dict)
+            ]
+            if already:
+                prior_messages = prior_messages[:-1]
+            else:
                 session.append_user_text(query)
             self.session_store.save(session)
         ask_history = (
-            build_ask_history_index(session.messages, self.ask_engine.knowledge_base)
+            build_ask_history_index(prior_messages, self.ask_engine.knowledge_base)
             if session is not None else None
         )
         latched_plain = bool(session.ask_plain_language) if session is not None else False

@@ -157,7 +157,7 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
             self.assertEqual([item.get("name") for item in pending], [])
 
     def test_null_dates_ask_and_keep_kernel_off_the_steps(self) -> None:
-        """协议对起止交回 null：不写回内核窗口。模型没写题，卡片上就没有选项。"""
+        """协议对起止交回 null：没点到，质检写入内核窗口，不出日期卡。"""
 
         print("\n[TestAi04TouchedWithoutValue] 日期 null")
         sentence = _PAST
@@ -186,11 +186,8 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
             self.assertIn(sentence, fill)
             self.assertIn("Task sentence: the original request. It does not change.\n" + _READY, fill)
             self.assertIn("Revision: the change in this turn, when present.\n" + sentence, fill)
-            self.assertIn(kline.get("start"), (None, ""))
-            self.assertIn(kline.get("end"), (None, ""))
-            self.assertNotEqual(kline.get("start"), window["start"])
-            self.assertNotEqual(kline.get("end"), window["end"])
-            self.assertFalse(_confirmable(plan))
+            self.assertEqual(kline.get("start"), window["start"])
+            self.assertEqual(kline.get("end"), window["end"])
             self.assertEqual([item.get("name") for item in pending], [])
 
     def test_extra_holding_without_code_is_the_only_question(self) -> None:

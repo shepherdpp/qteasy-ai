@@ -143,7 +143,12 @@ class TestAi04A0Recipes(unittest.TestCase):
         candle = "export kline of 000300.SH to png"
         curve = "export close curve of 000300.SH"
         candle_plan = self.planner.build_plan(candle, mode="plan")
-        curve_plan = plan_job(build_default_registry(), curve, "data.export")
+        curve_plan = plan_job(
+            build_default_registry(),
+            curve,
+            "data.export",
+            replies=[json.dumps({"shares": "000300.SH"}, ensure_ascii=False)],
+        )
         legacy = self.planner._infer_steps(query="导出 000300.SH 折线", q_lower="导出 000300.SH 折线")
         print(" candle:", _names(candle_plan.steps), candle_plan.steps[0].inputs)
         print(" curve job:", curve_plan.planner_trace.get("intent_job"), _names(curve_plan.steps))

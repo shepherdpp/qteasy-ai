@@ -148,7 +148,12 @@ class TestSlotIntersection(unittest.TestCase):
         for raw in ("000300.SH", None):
             _planner, _steps, _extras, kline, portfolio, names, _reasons = self._fill(
                 sentence,
-                {"benchmark": raw, "freq": None, "asset_type": None},
+                {
+                    "benchmark": raw,
+                    "freq": None,
+                    "asset_type": None,
+                    "shares": "600519.SH,000858.SZ",
+                },
             )
             print(" raw:", raw, "shares:", _codes(kline.get("shares")))
             self.assertNotIn("benchmark", names)
@@ -170,58 +175,69 @@ class TestSlotIntersection(unittest.TestCase):
         self.assertNotIn("benchmark_output", names)
 
     def test_protocol_frequency_is_not_a_mention(self) -> None:
-        """句中没有频率。协议交 d 或 null 都不写成日线，也不出卡。"""
+        """协议交出的 d 写入。null 不是点到，不写成日线，也不出卡。"""
 
-        print("\n[TestSlotIntersection] 协议频率不是提及")
+        print("\n[TestSlotIntersection] 协议频率")
         sentence = "600519 和 000858 做一条等权组合"
-        for raw in ("d", None):
-            _planner, _steps, _extras, kline, _portfolio, names, _reasons = self._fill(
-                sentence,
-                {"freq": raw},
-            )
-            print(" freq raw:", raw, "stored:", kline.get("freq"))
-            self.assertNotEqual(kline.get("freq"), "d")
-            self.assertNotIn("freq", kline)
-            self.assertNotIn("freq", names)
+        _planner, _steps, _extras, written, _portfolio, names, _reasons = self._fill(
+            sentence,
+            {"freq": "d"},
+        )
+        print(" freq stored:", written.get("freq"))
+        self.assertEqual(written.get("freq"), "d")
+        self.assertNotIn("freq", names)
+        _planner, _steps, _extras, empty, _portfolio, names, _reasons = self._fill(
+            sentence,
+            {"freq": None},
+        )
+        print(" null freq:", empty.get("freq"))
+        self.assertNotEqual(empty.get("freq"), "d")
+        self.assertNotIn("freq", names)
 
     def test_protocol_dates_keep_the_kernel_window(self) -> None:
-        """句中没有日期。协议里的日期或 null 都不取代内核窗口。"""
+        """null 不点到，两端走内核窗口。原文对不上的八位拒绝并出卡。"""
 
-        print("\n[TestSlotIntersection] 未提日期走内核窗口")
+        print("\n[TestSlotIntersection] 未提日期")
         sentence = "600519 和 000858 做一条等权组合"
         window = kernel_window()
-        for protocol in (
+        planner, _steps, _extras, kline, _portfolio, names, _reasons = self._fill(
+            sentence,
             {"start": None, "end": None},
+        )
+        record = {
+            str(item.get("name")): item
+            for item in (getattr(planner, "_fill_record", {}) or {}).get("slots") or []
+        }
+        print(" null window:", kline.get("start"), kline.get("end"), record.get("start"))
+        self.assertEqual(kline.get("start"), window["start"])
+        self.assertEqual(kline.get("end"), window["end"])
+        self.assertEqual(record["start"]["source"], "default")
+        self.assertEqual(record["end"]["source"], "default")
+        self.assertNotIn("start", names)
+        self.assertNotIn("end", names)
+        _planner, _steps, _extras, rejected, _portfolio, names, _reasons = self._fill(
+            sentence,
             {"start": "20200101", "end": "20201231"},
-        ):
-            planner, _steps, _extras, kline, _portfolio, names, _reasons = self._fill(
-                sentence,
-                protocol,
-            )
-            record = {
-                str(item.get("name")): item
-                for item in (getattr(planner, "_fill_record", {}) or {}).get("slots") or []
-            }
-            print(" protocol:", protocol, "window:", kline.get("start"), kline.get("end"))
-            print(" sources:", record.get("start"), record.get("end"))
-            self.assertEqual(kline.get("start"), window["start"])
-            self.assertEqual(kline.get("end"), window["end"])
-            self.assertEqual(record["start"]["source"], "default")
-            self.assertEqual(record["end"]["source"], "default")
-            self.assertNotIn("start", names)
-            self.assertNotIn("end", names)
+        )
+        print(" rejected:", rejected.get("start"), rejected.get("end"), "pending:", names)
+        self.assertNotEqual(rejected.get("start"), "20200101")
+        self.assertNotEqual(rejected.get("end"), "20201231")
+        self.assertIn("start", names)
+        self.assertIn("end", names)
 
     def test_protocol_shares_are_not_accepted_when_unnamed(self) -> None:
-        """句中没有代码。协议交来的两只不收下，出持有卡。"""
+        """句中没有这两只代码。协议交来的项保持 pending，并出持有卡。"""
 
-        print("\n[TestSlotIntersection] 未点到的协议代码不收下")
+        print("\n[TestSlotIntersection] 用户没写的协议代码保持 pending")
         _planner, _steps, _extras, kline, _portfolio, names, _reasons = self._fill(
             "做一条等权组合",
             {"shares": "600519.SH,000858.SZ"},
         )
-        print(" shares:", _codes(kline.get("shares")), "pending:", names)
+        items = kline.get("shares") or []
+        print(" shares:", items, "pending:", names)
         self.assertIn("shares", names)
-        self.assertEqual(_codes(kline.get("shares")), [])
+        self.assertEqual(_codes(items), ["600519.SH", "000858.SZ"])
+        self.assertEqual([item.get("status") for item in items], ["pending", "pending"])
 
     def test_hs300_beside_holdings_is_not_the_benchmark(self) -> None:
         """没有角色词时，协议把沪深300 收成代码也不写下基准。"""
@@ -231,7 +247,7 @@ class TestSlotIntersection(unittest.TestCase):
         for raw in ("000300.SH", None):
             _planner, _steps, _extras, kline, portfolio, names, _reasons = self._fill(
                 sentence,
-                {"benchmark": raw},
+                {"benchmark": raw, "shares": "600519.SH,000300.SH"},
             )
             print(" raw:", raw, "shares:", _codes(kline.get("shares")))
             self.assertNotIn("benchmark", names)
@@ -246,7 +262,7 @@ class TestSlotIntersection(unittest.TestCase):
         sentence = "600519 和 000858 做一条等权组合，以沪深300指数作为基准"
         _planner, _steps, _extras, kline, portfolio, names, _reasons = self._fill(
             sentence,
-            {"benchmark": "000300.SH"},
+            {"benchmark": "000300.SH", "shares": "600519.SH,000858.SZ"},
         )
         print(" shares:", _codes(kline.get("shares")), "benchmark:", portfolio.get("benchmark"))
         self.assertNotIn("benchmark", names)
@@ -261,7 +277,7 @@ class TestSlotIntersection(unittest.TestCase):
         sentence = "以 000905.SH 指数作为基准，顺便看沪深300"
         _planner, _steps, _extras, kline, portfolio, names, _reasons = self._fill(
             sentence,
-            {"benchmark": "000905.SH"},
+            {"benchmark": "000905.SH", "shares": "000300.SH"},
         )
         print(" shares:", _codes(kline.get("shares")), "benchmark:", portfolio.get("benchmark"))
         self.assertNotIn("benchmark", names)
@@ -276,7 +292,7 @@ class TestSlotIntersection(unittest.TestCase):
         sentence = "基准还没定，先看 600519 和 沪深300"
         _planner, _steps, _extras, kline, portfolio, names, reasons = self._fill(
             sentence,
-            {"benchmark": None},
+            {"benchmark": None, "shares": "600519.SH,000300.SH"},
         )
         print(" reason:", reasons.get("benchmark"), "shares:", _codes(kline.get("shares")))
         self.assertIn("benchmark", names)

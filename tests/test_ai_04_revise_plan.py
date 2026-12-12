@@ -35,8 +35,14 @@ _END_ONLY = "600519 和 000858 做一条等权组合，到 2023 年"
 _DATE = re.compile(r"(?<!\d)20\d{6}(?!\d)")
 
 
-def _arm(assistant: QteasyAssistant, query: str, job: str, relation: str = "") -> None:
-    """下一句用一份合并协议，不再靠触发词换图。"""
+def _arm(
+    assistant: QteasyAssistant,
+    query: str,
+    job: str,
+    relation: str = "",
+    slots: Optional[Dict[str, Any]] = None,
+) -> None:
+    """下一句用一份合并协议。填槽值由这次协议交出，不再从原句抽。"""
 
     asked = json.dumps(
         {
@@ -61,7 +67,11 @@ def _arm(assistant: QteasyAssistant, query: str, job: str, relation: str = "") -
         ensure_ascii=False,
     )
     assistant.planner.provider = FakeLLMProvider(
-        replies=[protocol_reply(query, job, relation), "{}", asked]
+        replies=[
+            protocol_reply(query, job, relation),
+            json.dumps(slots or {}, ensure_ascii=False),
+            asked,
+        ]
     )
 
 
@@ -180,7 +190,13 @@ class TestAi04RevisePlan(unittest.TestCase):
             self.assertTrue(plan_id)
             self.assertEqual(state.task.user_query, _FIRST)
 
-            _arm(assistant, _BENCH, "research.hold_compare", "revise")
+            _arm(
+                assistant,
+                _BENCH,
+                "research.hold_compare",
+                "revise",
+                {"shares": "000300.SH"},
+            )
             second = assistant.plan(_BENCH, response_style="raw", session_id="s-three")
             state = assistant.session_store.load("s-three")
             plan = _show("bench", second, state)
@@ -210,15 +226,16 @@ class TestAi04RevisePlan(unittest.TestCase):
             portfolio = _inputs(plan, "qt.ai.hp.portfolio")
             window = kernel_window()
             print(" pending:", names, "dates:", _DATE.findall(blob), "kernel:", window)
+            kline = _inputs(plan, "qt.ai.data.kline")
             self.assertEqual(plan.get("plan_id"), plan_id)
-            self.assertIn("start", names)
-            self.assertIn("end", names)
-            for date in _DATE.findall(blob):
-                self.assertIn(date, {window["start"], window["end"]})
+            self.assertNotIn("start", names)
+            self.assertNotIn("end", names)
+            self.assertEqual(kline.get("start"), window["start"])
+            self.assertEqual(kline.get("end"), window["end"])
             self.assertFalse(portfolio.get("holdings") or [])
             self.assertFalse(_bench_code(portfolio.get("benchmark")))
             self.assertIn("000300.SH", _codes(_inputs(plan, "qt.ai.data.kline").get("shares")))
-            self.assertFalse(_confirmable(plan))
+            self.assertTrue(_confirmable(plan))
             self.assertEqual(state.task.user_query, _FIRST)
 
     def test_week_freq_does_not_switch_graph(self) -> None:
@@ -229,7 +246,7 @@ class TestAi04RevisePlan(unittest.TestCase):
             assistant = _assistant(temp_dir)
             _arm(assistant, _FIRST, "research.hold_compare")
             assistant.plan(_FIRST, response_style="raw", session_id="s-week")
-            _arm(assistant, _WEEK, "research.hold_compare", "revise")
+            _arm(assistant, _WEEK, "research.hold_compare", "revise", {"freq": "w"})
             result = assistant.plan(_WEEK, response_style="raw", session_id="s-week")
             state = assistant.session_store.load("s-week")
             plan = _show("week", result, state)
@@ -264,7 +281,7 @@ class TestAi04RevisePlan(unittest.TestCase):
             self.assertIn("## What will run", markdown)
             self.assertIn("600519.SH", markdown)
 
-            _arm(assistant, _DAILY, "data.read", "revise")
+            _arm(assistant, _DAILY, "data.read", "revise", {"freq": "d"})
             third = assistant.plan(_DAILY, response_style="raw", session_id="s-daily")
             state = assistant.session_store.load("s-daily")
             plan = _show("switched", third, state)
@@ -294,7 +311,13 @@ class TestAi04RevisePlan(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             assistant = _assistant(temp_dir)
             assistant.plan(_SHORT, response_style="raw", session_id="s-stay")
-            _arm(assistant, _DAILY_BENCH, "research.hold_compare", "revise")
+            _arm(
+                assistant,
+                _DAILY_BENCH,
+                "research.hold_compare",
+                "revise",
+                {"freq": "d"},
+            )
             result = assistant.plan(_DAILY_BENCH, response_style="raw", session_id="s-stay")
             state = assistant.session_store.load("s-stay")
             plan = _show("stay", result, state)
@@ -344,7 +367,13 @@ class TestAi04RevisePlan(unittest.TestCase):
             state = assistant.session_store.load("s-one-bench")
             ready = _show("short", opened, state)
             self.assertTrue(_confirmable(ready))
-            _arm(assistant, _BENCH, "research.hold_compare", "revise")
+            _arm(
+                assistant,
+                _BENCH,
+                "research.hold_compare",
+                "revise",
+                {"shares": "600519.SH,000858.SZ,000300.SH"},
+            )
             result = assistant.plan(_BENCH, response_style="raw", session_id="s-one-bench")
             state = assistant.session_store.load("s-one-bench")
             plan = _show("one-bench", result, state)
@@ -357,7 +386,7 @@ class TestAi04RevisePlan(unittest.TestCase):
 
             assistant.planner.provider = None
             assistant.plan(_SHORT, response_style="raw", session_id="s-one-week")
-            _arm(assistant, _WEEK, "research.hold_compare", "revise")
+            _arm(assistant, _WEEK, "research.hold_compare", "revise", {"freq": "w"})
             week = assistant.plan(_WEEK, response_style="raw", session_id="s-one-week")
             state = assistant.session_store.load("s-one-week")
             plan = _show("one-week", week, state)

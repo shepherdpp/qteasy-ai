@@ -173,7 +173,7 @@ class TestAi04CommitElements(unittest.TestCase):
         ).build_plan(sentence, mode="plan")
         kline = _snap(plan, "qt.ai.data.kline")
         print(" kline:", kline)
-        self.assertNotIn("asset_type", kline)
+        self.assertEqual(kline.get("asset_type"), "E")
 
     def test_confirmed_item_survives_the_next_fill(self) -> None:
         """已确认但原文里没有的后缀代码，下一轮保持未完成。"""
@@ -190,8 +190,17 @@ class TestAi04CommitElements(unittest.TestCase):
         first = planner.build_plan(_QUERY, mode="plan")
         first_shares = _snap(first, "qt.ai.data.kline").get("shares") or []
         print(" first shares:", first_shares)
-        self.assertFalse(
-            any(isinstance(item, dict) and item.get("code") == "600519.SH" for item in first_shares)
+        print(" first statuses:", [item.get("status") for item in first_shares if isinstance(item, dict)])
+        self.assertIn(
+            "600519.SH",
+            [item.get("code") for item in first_shares if isinstance(item, dict)],
+        )
+        self.assertTrue(
+            all(
+                item.get("status") != "confirmed"
+                for item in first_shares
+                if isinstance(item, dict) and item.get("code") == "600519.SH"
+            )
         )
         bound_items = [
             {"mention": "贵州茅台", "code": "600519.SH", "status": "confirmed"},
@@ -215,7 +224,7 @@ class TestAi04CommitElements(unittest.TestCase):
         self.assertEqual(again[0].get("status"), "confirmed")
         self.assertEqual(
             [item.get("code") for item in again[1:]],
-            ["000651.SZ", "601398.SH", "600036.SH", "000300.SH"],
+            ["000651.SZ", "601398.SH", "600036.SH"],
         )
 
         sealed = [dict(item) for item in again]
@@ -228,8 +237,8 @@ class TestAi04CommitElements(unittest.TestCase):
         print(" third shares:", shares, "mode:", done.get("mode"), "benchmark:", done.get("benchmark"))
         self.assertTrue(all(item.get("status") == "confirmed" for item in shares))
         self.assertIn("600519.SH", [item.get("code") for item in shares])
-        self.assertEqual(done.get("mode"), "equal")
-        self.assertIn("000300.SH", [item.get("code") for item in shares])
+        self.assertIsNone(done.get("mode"))
+        self.assertNotIn("000300.SH", [item.get("code") for item in shares])
         benchmark = done.get("benchmark")
         bench_code = benchmark.get("code") if isinstance(benchmark, dict) else benchmark
         print(" third benchmark code:", bench_code)
@@ -556,9 +565,9 @@ class TestAi04HoldCompareCodeRule(unittest.TestCase):
         self.assertNotEqual(names, ["start", "end"])
 
     def test_model_bare_dicts_confirm_suffixed_codes(self) -> None:
-        """有模型：confirmed 裸代码字典先出日期卡，答完后仍是带后缀的代码。"""
+        """有模型时窗口句不点到日期，原句也不把代码抽进持有。"""
 
-        print("\n[TestAi04HoldCompareCodeRule] 有模型裸代码字典")
+        print("\n[TestAi04HoldCompareCodeRule] 有模型窗口句不抽原句代码")
         protocol = {
             "shares": _BARE_HOLDINGS,
             "benchmark": {"code": "000300", "status": "confirmed"},
@@ -567,26 +576,28 @@ class TestAi04HoldCompareCodeRule(unittest.TestCase):
             "end": None,
         }
         job = json.dumps({"job": "research.hold_compare"})
-        provider = FakeLLMProvider(
-            replies=[
+        plan = _planner(
+            [
                 json.dumps({"task": _HOLD_WINDOW, "question": ""}, ensure_ascii=False),
                 job,
                 job,
                 json.dumps(protocol),
-                json.dumps({
-                    "questions": [
-                        {
-                            "name": name,
-                            "explanation": "请给出" + name,
-                            "options": [{"id": "default", "label": "默认窗口"}],
-                            "open": {"label": "其它"},
-                        }
-                        for name in ("start", "end")
-                    ]
-                }, ensure_ascii=False),
             ]
+        ).build_plan(_HOLD_WINDOW, mode="plan")
+        names = [
+            str(item.get("name") or "")
+            for item in (((plan.assumptions or {}).get("clarification") or {}).get("pending") or [])
+            if isinstance(item, dict)
+        ]
+        kline = _snap(plan, "qt.ai.data.kline")
+        print(" pending:", names)
+        print(" kline:", kline)
+        self.assertNotEqual(names, ["start", "end"])
+        self.assertEqual(
+            [item.get("code") for item in (kline.get("shares") or []) if isinstance(item, dict)],
+            ["600519.SH", "000858.SZ"],
         )
-        self._answer_dates(provider, "hold-model")
+        self.assertNotIn("000300.SH", json.dumps(kline, ensure_ascii=False))
 
     def test_company_names_stay_unconfirmed(self) -> None:
         """公司名标成 confirmed 也收不成代码，计划不可确认。"""

@@ -687,6 +687,29 @@ def clip_session_name(raw: Any) -> str:
     return str(raw or "").strip()[:_NAME_MAX]
 
 
+def _plan_fact_text(text: str) -> str:
+    """计划卡上用来判断槽位是否变化的事实行。
+
+    Artifact、风险和执行提示不参与比较。没有这些行时，正文本身就是事实。
+    """
+
+    kept: List[str] = []
+    for line in str(text or "").splitlines():
+        stripped = line.strip()
+        if (
+            stripped.startswith("Artifact:")
+            or stripped.startswith("Risk:")
+            or stripped.startswith("To execute")
+            or stripped.startswith("To discuss only")
+            or stripped == "Plan ready."
+            or stripped.startswith("plan_id:")
+        ):
+            continue
+        if stripped:
+            kept.append(stripped)
+    return "\n".join(kept)
+
+
 @dataclass
 class ConversationState:
     """一次会话：日志 + 至多一个 Task。"""
@@ -851,6 +874,7 @@ class ConversationState:
             if str(item.get("kind") or "") == "plan_ready":
                 pid = str((item.get("payload") or {}).get("plan_id") or "")
                 replaced = False
+                old_text = ""
                 if pid:
                     for idx in range(len(self.messages) - 1, -1, -1):
                         row = self.messages[idx]
@@ -858,20 +882,22 @@ class ConversationState:
                             continue
                         old_pid = str((row.get("payload") or {}).get("plan_id") or "")
                         if old_pid == pid:
+                            old_text = str(row.get("text") or "")
                             self.messages[idx] = item
                             replaced = True
                             break
                 if replaced:
-                    notice = normalize_message(
-                        {
-                            "kind": "mode_notice",
-                            "text": f"Plan {pid} was updated.",
-                            "payload": {"plan_id": pid},
-                            "created_at": _utc_now_iso(),
-                        }
-                    )
-                    if notice is not None:
-                        self.messages.append(notice)
+                    if _plan_fact_text(old_text) != _plan_fact_text(str(item.get("text") or "")):
+                        notice = normalize_message(
+                            {
+                                "kind": "mode_notice",
+                                "text": f"Plan {pid} was updated.",
+                                "payload": {"plan_id": pid},
+                                "created_at": _utc_now_iso(),
+                            }
+                        )
+                        if notice is not None:
+                            self.messages.append(notice)
                     continue
             if item.get("kind") != "user_text":
                 key = self._message_dedupe_key(item)

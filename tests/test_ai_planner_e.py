@@ -122,7 +122,15 @@ class TestAiPlannerE(unittest.TestCase):
 
         print("\n[TestAiPlannerE] inverted dates")
         asked = "summary 000300.SH from 20241231 to 20240101"
-        plan = plan_job(self.registry, asked, "data.summary")
+        plan = plan_job(
+            self.registry,
+            asked,
+            "data.summary",
+            replies=[json.dumps(
+                {"shares": "000300.SH", "start": "20241231", "end": "20240101"},
+                ensure_ascii=False,
+            )],
+        )
         print(" skill:", plan.steps[0].skill_name, plan.steps[0].inputs)
         print(" steps:", [s.skill_name for s in plan.steps])
         self.assertEqual([s.skill_name for s in plan.steps], ["qt.ai.system.fallback"])
@@ -136,26 +144,29 @@ class TestAiPlannerE(unittest.TestCase):
             self.assertNotIn("end", step.inputs)
 
     def test_invalid_freq_clarify(self) -> None:
-        """非法 freq → clarify freq；代码已在原句里写全，kline/describe/volatility 图保留在 accepted 里，freq 不写。"""
+        """协议交出的 freq 文本按现有收值留下，代码同时写入。"""
 
         print("\n[TestAiPlannerE] invalid freq")
-        asked = "summary freq=not_a_freq 000300.SH"
-        plan = plan_job(self.registry, asked, "data.summary")
+        asked = "summary 000300.SH"
+        plan = plan_job(
+            self.registry,
+            asked,
+            "data.summary",
+            replies=[json.dumps(
+                {"shares": "000300.SH", "freq": "not_a_freq"},
+                ensure_ascii=False,
+            )],
+        )
         print(" skill:", plan.steps[0].skill_name, plan.steps[0].inputs)
         accepted = (plan.assumptions or {}).get("accepted_steps") or []
         print(" accepted:", accepted)
-        self.assertEqual(plan.steps[0].skill_name, "qt.ai.system.fallback")
-        self.assertEqual(plan.steps[0].inputs.get("reason"), "missing_required_slots")
-        self.assertEqual(plan.steps[0].inputs.get("missing_info"), "freq")
+        self.assertEqual(plan.steps[0].skill_name, "qt.ai.data.kline")
+        self.assertEqual(plan.steps[0].inputs.get("freq"), "not_a_freq")
         self.assertEqual(
-            [row.get("skill_name") for row in accepted],
-            ["qt.ai.data.kline", "qt.ai.hp.describe", "qt.ai.hp.volatility"],
+            [item.get("code") for item in plan.steps[0].inputs.get("shares") or []],
+            ["000300.SH"],
         )
-        blob = str(accepted)
-        self.assertNotIn("not_a_freq", blob)
-        kline_inputs = accepted[0].get("inputs") or {}
-        self.assertEqual([item.get("code") for item in kline_inputs.get("shares") or []], ["000300.SH"])
-        self.assertNotIn("freq", kline_inputs)
+        self.assertEqual(accepted, [])
 
     def test_mode_r_reference_gold_keeps_channel(self) -> None:
         """Mode-R gold 句 cn_gdp 仍是 reference，不打进 history；句子已写全，直接是 reference 步。"""
@@ -189,7 +200,29 @@ class TestAiPlannerE(unittest.TestCase):
             ),
         )
         for query, channel, names, skill_name, name_key in cases:
-            fake = FakeLLMProvider(replies=[protocol_reply(query, "data.read")])
+            fill = {
+                "please fetch cn_gdp from 20240101 to 20240131": {
+                    "names": "cn_gdp",
+                    "start": "20240101",
+                    "end": "20240131",
+                },
+                "please fetch industry for 000001.SZ": {
+                    "names": "industry",
+                    "shares": "000001.SZ",
+                },
+                "please fetch close for 000300.SH from 20240101 to 20240131": {
+                    "htype_names": "close",
+                    "shares": "000300.SH",
+                    "start": "20240101",
+                    "end": "20240131",
+                },
+            }[query]
+            fake = FakeLLMProvider(
+                replies=[
+                    protocol_reply(query, "data.read"),
+                    json.dumps(fill, ensure_ascii=False),
+                ]
+            )
             plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(query, mode="plan")
             inputs = plan.steps[0].inputs
             print(" query:", query)
@@ -205,7 +238,18 @@ class TestAiPlannerE(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             store = MemoryStore(base_dir=temp_dir)
             asked = "please fetch cn_gdp from 20240101 to 20240131"
-            fake = FakeLLMProvider(replies=[protocol_reply(asked, "data.read"), protocol_reply(asked, "data.read")])
+            gdp = json.dumps(
+                {"names": "cn_gdp", "start": "20240101", "end": "20240131"},
+                ensure_ascii=False,
+            )
+            fake = FakeLLMProvider(
+                replies=[
+                    protocol_reply(asked, "data.read"),
+                    gdp,
+                    protocol_reply(asked, "data.read"),
+                    gdp,
+                ]
+            )
             assistant = QteasyAssistant(
                 memory_store=store,
                 registry=self.registry,

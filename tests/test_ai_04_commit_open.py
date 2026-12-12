@@ -55,7 +55,8 @@ class TestAi04CommitOpen(unittest.TestCase):
                 json.dumps(
                     {
                         "shares": "000001.SZ,000002.SZ,000858.SZ",
-                        "weights": [0.5, 0.3, 0.2],
+                        "weights": [5.0, 3.0, 2.0],
+                        "mode": "weighted",
                     },
                     ensure_ascii=False,
                 ),

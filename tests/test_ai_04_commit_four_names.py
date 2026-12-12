@@ -144,13 +144,13 @@ class TestAi04CommitFourNames(unittest.TestCase):
             if isinstance(item, dict) and item.get("status") == "confirmed" and item.get("code")
         ]
         print(" confirmed codes:", confirmed_codes)
-        self.assertEqual(confirmed_codes, ["000300.SH"])
+        self.assertEqual(confirmed_codes, [])
         benchmark = portfolio.get("benchmark")
         bench_code = benchmark.get("code") if isinstance(benchmark, dict) else benchmark
         print(" benchmark code:", bench_code)
         self.assertFalse(bench_code)
-        self.assertNotEqual(list(portfolio.get("weights") or []), [0.25, 0.25, 0.25, 0.25])
-        self.assertEqual(portfolio.get("mode"), "equal")
+        self.assertEqual(list(portfolio.get("weights") or []), [0.25, 0.25, 0.25, 0.25])
+        self.assertEqual(portfolio.get("mode"), "weighted")
         self.assertNotEqual(shares, "000300.SH")
         self.assertNotIn("asset_type", kline)
 

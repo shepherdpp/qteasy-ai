@@ -18,7 +18,8 @@ from typing import Any, Dict, List
 from qteasy_ai.app import QteasyAssistant, build_default_registry
 from qteasy_ai.intent_engine import IntentEngine
 from qteasy_ai.memory_store import MemoryStore
-from qteasy_ai.parse_turn import FIXED_GUIDE, present_intent_card, parse_utterance
+from qteasy_ai.parse_turn import FIXED_GUIDE, decide, present_intent_card, parse_utterance
+from qteasy_ai.session import ConversationState
 from qteasy_ai.provider import FakeLLMProvider
 
 _TASK = "600519 和 000858 做一条等权组合"
@@ -629,10 +630,15 @@ class TestAi04ParseOnce(unittest.TestCase):
         self.assertIn("Each id comes from the Official jobs list", system)
         self.assertIn("Do not fetch it", system)
         self.assertIn("new: this sentence starts a new plan.", system)
+        self.assertGreaterEqual(system.count("at least two of the closest official Jobs"), 2)
+        self.assertIn("says what each option will do", system)
         self.assertIn(
-            "status pending on that plan line, and this sentence changes it. Copy plan_id and job from that line.",
+            "this sentence changes that plan or asks about it, including why it was not changed",
             system,
         )
+        self.assertIn("为什么没改", system)
+        self.assertNotIn("其余部分像持有对比。请确认下面这句开放图。", system)
+        self.assertNotIn("输入 600519 和 000858 做一条等权组合，帮我做一份开放图。", system)
         self.assertIn(
             "Write relation run together with that line's plan_id and job.",
             system,
@@ -640,7 +646,6 @@ class TestAi04ParseOnce(unittest.TestCase):
         self.assertIn("executed or closed, do not write run", system)
         self.assertIn("Outline lines are a dialogue record", system)
         self.assertIn("未回答 means that question was not answered.", system)
-        self.assertIn("其余部分像持有对比。请确认下面这句开放图。", system)
         self.assertIn(
             'abandon: this sentence abandons the current plan that has not run. Then job is "", candidates is [], and open_intent is "".',
             system,
@@ -705,6 +710,7 @@ class TestAi04ParseOnce(unittest.TestCase):
         self.assertIn("开放图", task)
         self.assertEqual(payload.get("job"), "")
         self.assertTrue(str(payload.get("open_intent") or ""))
+        self.assertEqual(len(payload.get("candidates") or []), 2)
         self.assertEqual(len(negative), 1)
         self.assertNotIn("开放图", str(negative[0]["sentence"]))
         self.assertNotIn("开放图", inspect.getsource(parse_turn.parse_utterance))
@@ -732,6 +738,181 @@ class TestAi04ParseOnce(unittest.TestCase):
             self.assertNotEqual(_record(plan).get("job"), "research.hold_compare")
             self.assertNotIn("qt.ai.hp.portfolio", skills)
             self.assertNotIn("qt.ai.data.kline", skills)
+
+    def test_empty_relation_keeps_the_same_pending_job(self) -> None:
+        """空关系且 Job 相同则修订。明确 new、另一个 Job、无模型都不改这份计划的去向。"""
+
+        print("\n[TestAi04ParseOnce] 空关系且 Job 相同则保留计划")
+        utterance = "槽位并没有被修改"
+        issued = _protocol(
+            job="",
+            relation="",
+            plan_id="",
+            clarification_text="你是要继续持有对比，还是改成导出？",
+            open_intent="",
+            task=utterance,
+            candidates=[
+                {"id": "research.hold_compare", "label": "持有对比", "detail": "沿用当前计划"},
+                {"id": "data.export", "label": "导出", "detail": "另做导出"},
+            ],
+        )
+        direct = "继续这份持有对比"
+        direct_reply = _protocol(
+            job="research.hold_compare",
+            intent_text="继续持有对比",
+            clarification_text="",
+            open_intent="",
+            task=direct,
+            questions=[],
+            candidates=[],
+            relation="",
+            plan_id="",
+        )
+        fresh = _protocol(
+            job="research.hold_compare",
+            intent_text="另起一份",
+            clarification_text="",
+            open_intent="",
+            task="另起一份持有对比",
+            questions=[],
+            candidates=[],
+            relation="new",
+            plan_id="",
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            assistant = _assistant(temp_dir, [issued, "{}"])
+            _seed(assistant, "s-empty", plan_id="plan_keep", status="ready")
+            shown = _plan(assistant.plan(utterance, response_style="raw", session_id="s-empty"))
+            shown_card = _card(shown)
+            shown_task = assistant.session_store.load("s-empty").task
+            print(
+                " card relation:",
+                (shown_card.get("parse_package") or {}).get("original_relation"),
+                "plan:",
+                shown_task.plan_id,
+                shown_task.status,
+            )
+            self.assertTrue(shown_card.get("intent_authored"))
+            self.assertEqual((shown_card.get("parse_package") or {}).get("original_relation"), "")
+            self.assertEqual(shown_task.plan_id, "plan_keep")
+            self.assertNotEqual(shown_task.status, "cancelled")
+
+            assistant.apply_provider(None)
+            kept = _plan(
+                assistant.plan(
+                    "",
+                    response_style="raw",
+                    session_id="s-empty",
+                    patches={"intent": "research.hold_compare"},
+                )
+            )
+            print(
+                " same job:",
+                kept.get("plan_id"),
+                _record(kept).get("relation"),
+                (kept.get("assumptions") or {}).get("hold_execution"),
+            )
+            self.assertEqual(kept.get("plan_id"), "plan_keep")
+            self.assertEqual(_record(kept).get("relation"), "revise")
+            self.assertTrue((kept.get("assumptions") or {}).get("hold_execution"))
+            self.assertIsNone(assistant.planner.provider)
+
+            assistant.apply_provider(FakeLLMProvider(replies=[issued, "{}"]))
+            _seed(assistant, "s-empty", plan_id="plan_keep", status="ready")
+            assistant.plan(utterance, response_style="raw", session_id="s-empty")
+            assistant.apply_provider(None)
+            other = _plan(
+                assistant.plan(
+                    "",
+                    response_style="raw",
+                    session_id="s-empty",
+                    patches={"intent": "data.export"},
+                )
+            )
+            print(" other job:", other.get("plan_id"), _record(other).get("relation"), _record(other).get("job"))
+            self.assertNotEqual(other.get("plan_id"), "plan_keep")
+            self.assertEqual(_record(other).get("relation"), "new")
+            self.assertEqual(_record(other).get("job"), "data.export")
+
+            assistant.apply_provider(FakeLLMProvider(replies=[direct_reply, "{}"]))
+            _seed(assistant, "s-empty", plan_id="plan_keep", status="ready")
+            confirmed = _plan(assistant.plan(direct, response_style="raw", session_id="s-empty"))
+            print(
+                " direct:",
+                confirmed.get("plan_id"),
+                _record(confirmed).get("relation"),
+                _card(confirmed).get("intent_authored"),
+                (confirmed.get("assumptions") or {}).get("hold_execution"),
+            )
+            self.assertFalse(_card(confirmed).get("intent_authored"))
+            self.assertEqual(confirmed.get("plan_id"), "plan_keep")
+            self.assertEqual(_record(confirmed).get("relation"), "revise")
+            self.assertTrue((confirmed.get("assumptions") or {}).get("hold_execution"))
+
+            assistant.apply_provider(FakeLLMProvider(replies=[fresh, "{}"]))
+            _seed(assistant, "s-empty", plan_id="plan_keep", status="ready")
+            renewed = _plan(assistant.plan("另起一份持有对比", response_style="raw", session_id="s-empty"))
+            print(" explicit new:", renewed.get("plan_id"), _record(renewed).get("relation"))
+            self.assertNotEqual(renewed.get("plan_id"), "plan_keep")
+            self.assertEqual(_record(renewed).get("relation"), "new")
+
+            assistant.apply_provider(None)
+            _seed(assistant, "s-empty", plan_id="plan_keep", status="ready")
+            quiet = _plan(assistant.plan(utterance, response_style="raw", session_id="s-empty"))
+            quiet_task = assistant.session_store.load("s-empty").task
+            print(
+                " no model:",
+                _card(quiet).get("intent_authored"),
+                _record(quiet).get("relation"),
+                quiet_task.plan_id,
+                assistant.planner.provider,
+            )
+            self.assertTrue(_card(quiet).get("intent_authored"))
+            self.assertNotEqual(_record(quiet).get("relation"), "revise")
+            self.assertEqual(quiet_task.plan_id, "plan_keep")
+            self.assertIsNone(assistant.planner.provider)
+
+        same = ConversationState.empty("s-decide-open")
+        same.start_task(query="已有开放图", job="open")
+        same.task.status = "ready"
+        same.task.plan_id = "plan_keep"
+        same_package = {
+            "relation": "",
+            "job": "open",
+            "confirmed": "open_intent",
+            "original_relation": "",
+            "candidates": [],
+            "open_intent": "把两只画成开放图",
+        }
+        same_action = decide(same_package, same)
+        print(
+            " open==open:",
+            same_action,
+            same_package.get("relation"),
+            same_package.get("original_relation"),
+            same_package.get("hold_execution"),
+        )
+        self.assertEqual(same_action, "keep")
+        self.assertEqual(same_package.get("relation"), "revise")
+        self.assertEqual(same_package.get("original_relation"), "revise")
+        self.assertTrue(same_package.get("hold_execution"))
+
+        other_state = ConversationState.empty("s-decide-other")
+        other_state.start_task(query="已有持有对比", job="research.hold_compare")
+        other_state.task.status = "ready"
+        other_state.task.plan_id = "plan_keep"
+        other_package = {
+            "relation": "",
+            "job": "open",
+            "confirmed": "open_intent",
+            "original_relation": "",
+            "candidates": [],
+            "open_intent": "把两只画成开放图",
+        }
+        other_action = decide(other_package, other_state)
+        print(" hold vs open:", other_action, other_package.get("relation"), other_state.task.job, other_package.get("job"))
+        self.assertEqual(other_action, "fresh")
+        self.assertEqual(other_package.get("relation"), "new")
 
     def test_boolean_open_intent_still_voids_the_package(self) -> None:
         """open_intent 写成布尔值时，整包作废，中文题干不留下。"""

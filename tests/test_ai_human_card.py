@@ -847,7 +847,11 @@ class TestAiHumanCardClarify(unittest.TestCase):
                 }
             )
             asst.planner.provider = FakeLLMProvider(
-                replies=[protocol_reply(follow, "data.refill", "revise"), "{}", asked]
+                replies=[
+                    protocol_reply(follow, "data.refill", "revise"),
+                    json.dumps({"start": "20180101", "end": "20201231"}, ensure_ascii=False),
+                    asked,
+                ]
             )
             payload = asst.plan(follow, response_style="raw", session_id=sid)
             session = asst.session_store.load(sid)

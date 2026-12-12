@@ -235,13 +235,13 @@ class TestSlotMention(unittest.TestCase):
         window = kernel_window()
         print(" names:", names)
         self.assertIn("htype_names", names)
+        self.assertIn("shares", names)
         for absent in (
             "benchmark",
             "benchmark_output",
             "freq",
             "asset_type",
             "weights",
-            "shares",
             "start",
             "end",
         ):
@@ -250,7 +250,7 @@ class TestSlotMention(unittest.TestCase):
         self.assertEqual(record["start"]["value"], window["start"])
         self.assertEqual(record["end"]["source"], "default")
         self.assertEqual(record["end"]["value"], window["end"])
-        self.assertEqual(_snapshot(extras, "qt.ai.hp.portfolio").get("mode"), "equal")
+        self.assertNotEqual(_snapshot(extras, "qt.ai.hp.portfolio").get("mode"), "equal")
         self.assertNotIn("weights", _snapshot(extras, "qt.ai.hp.portfolio"))
 
     def test_equal_weight_is_written_from_the_sentence(self) -> None:
@@ -288,7 +288,12 @@ class TestSlotMention(unittest.TestCase):
         sentence = "600519 和 000858 从 20240101 到 20240331 做一条等权组合，日线"
         planner, extras = self._fill(
             sentence,
-            {"start": None, "end": None, "freq": None, "mode": None},
+            {
+                "start": "20240101",
+                "end": "20240331",
+                "freq": "d",
+                "mode": None,
+            },
         )
         record = {
             str(item.get("name")): item
@@ -350,7 +355,16 @@ class TestFetchWiring(unittest.TestCase):
         }
         planner = Planner(
             build_default_registry(),
-            provider=FakeLLMProvider(replies=[json.dumps(payload), json.dumps({}), _card_reply()]),
+            provider=FakeLLMProvider(
+                replies=[
+                    json.dumps(payload),
+                    json.dumps(
+                        {"shares": "600519.SH,000858.SZ", "htype_names": "close"},
+                        ensure_ascii=False,
+                    ),
+                    _card_reply(),
+                ]
+            ),
             env_facts={},
         )
         steps, reason = planner._compose_open_dag(sentence)
@@ -362,7 +376,7 @@ class TestFetchWiring(unittest.TestCase):
         _filled, extras = _fill_graph(planner, steps, sentence, None, "")
         names = _pending_names(extras)
         print(" pending:", names)
-        history = _snapshot(extras, "qt.ai.data.history")
+        history = dict(steps[0].inputs)
         print(" shares:", _codes(history.get("shares")))
         print(" call:", portfolio_fetch_codes(steps))
         self.assertNotIn("benchmark", names)

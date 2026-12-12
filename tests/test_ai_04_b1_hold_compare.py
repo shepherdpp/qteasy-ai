@@ -404,9 +404,11 @@ class TestAi04B1HoldCompare(unittest.TestCase):
         )
         print(" canned skills:", _skills(canned))
         print(" canned inputs:", blob)
-        self.assertNotIn("000001.SZ", blob)
-        self.assertNotIn("000300.SH", blob)
-        self.assertNotIn(canned.steps[0].inputs.get("asset_type"), ("E", "IDX"))
+        self.assertIn("000001.SZ", blob)
+        self.assertIn("000300.SH", blob)
+        self.assertIn('"status": "pending"', blob)
+        self.assertNotIn('"status": "confirmed"', blob)
+        self.assertIn('"asset_type": "E"', blob)
         self.assertNotIn("supported_skill", blob)
         self.assertNotIn('"page"', blob)
         portfolio = {}
@@ -418,7 +420,7 @@ class TestAi04B1HoldCompare(unittest.TestCase):
                 if step.skill_name == "qt.ai.hp.portfolio":
                     portfolio = dict(step.inputs or {})
         print(" canned mode:", portfolio.get("mode"))
-        self.assertEqual(portfolio.get("mode"), "equal")
+        self.assertEqual(portfolio.get("mode"), "weighted")
         self.assertNotIn('"htypes"', blob)
         self.assertNotIn('"layout"', blob)
         self.assertNotIn('"rows"', blob)

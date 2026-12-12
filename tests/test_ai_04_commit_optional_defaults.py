@@ -268,9 +268,10 @@ class TestAi04CommitOptionalDefaults(unittest.TestCase):
         print(" null missing:", info)
         self.assertEqual(_names(nulled), [])
         self.assertFalse(_confirmable(nulled))
-        self.assertIn("start", info.split("|"))
-        self.assertIn("end", info.split("|"))
-        self.assertIsNone(_DATE.search(_blob(nulled)))
+        self.assertNotIn("start", info.split("|"))
+        self.assertNotIn("end", info.split("|"))
+        self.assertEqual(kline.get("start"), _kernel_ends()[0])
+        self.assertEqual(kline.get("end"), _kernel_ends()[1])
 
     def test_lookback_sentinel(self) -> None:
         """没提回看就写入 126；回看 abc 只出回看题，缺省选项是 126。"""
@@ -425,7 +426,7 @@ class TestAi04DateCardAnswers(unittest.TestCase):
                 replies=[
                     json.dumps({"task": sentence, "question": ""}, ensure_ascii=False),
                     json.dumps({"job": "research.hold_compare"}, ensure_ascii=False),
-                    json.dumps({"start": None, "end": None}, ensure_ascii=False),
+                    json.dumps({"start": "20250101", "end": "20261010"}, ensure_ascii=False),
                     _date_card(),
                 ]
             )

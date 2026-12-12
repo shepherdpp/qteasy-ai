@@ -41,7 +41,12 @@ class TestAiPlannerHybrid(unittest.TestCase):
 
         print("\n[TestAiPlannerHybrid] llm summary job")
         query = "xyzzy unmatched formula 000300.SH"
-        fake = FakeLLMProvider(replies=[protocol_reply(query, "data.summary")])
+        fake = FakeLLMProvider(
+            replies=[
+                protocol_reply(query, "data.summary"),
+                json.dumps({"shares": "000300.SH"}, ensure_ascii=False),
+            ]
+        )
         planner = Planner(self.registry, provider=fake, env_facts={})
         plan = planner.build_plan(query, mode="plan")
         step = plan.steps[0]

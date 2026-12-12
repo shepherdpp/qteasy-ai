@@ -681,6 +681,43 @@ class TestAiAskEngine(unittest.TestCase):
         print(" notices:", notices, "ready:", ready_count)
         self.assertEqual(ready_count, 1)
         self.assertEqual(notices, ["Plan p1 was updated."])
+        same_fact = "Fetched 600519.SH,000858.SZ at freq=d."
+        quiet = ConversationState.empty("plan-same-fact")
+        quiet.append_messages([
+            {"kind": "user_text", "text": "回测茅台", "payload": {}},
+            {
+                "kind": "plan_ready",
+                "text": "\n".join([
+                    "Plan ready.",
+                    "plan_id: p1",
+                    "Risk: read-only.",
+                    "Artifact: /runs/run_a.plan.md",
+                    "To execute, say so in Plan mode.",
+                    "To discuss only, say just discuss.",
+                    same_fact,
+                ]),
+                "payload": {"plan_id": "p1"},
+            },
+        ])
+        quiet.append_messages([
+            {"kind": "user_text", "text": "再看一次", "payload": {}},
+            {
+                "kind": "plan_ready",
+                "text": "\n".join([
+                    "Plan ready.",
+                    "plan_id: p1",
+                    "Risk: read-only.",
+                    "Artifact: /runs/run_b.plan.md",
+                    "To execute, say so in Plan mode.",
+                    "To discuss only, say just discuss.",
+                    same_fact,
+                ]),
+                "payload": {"plan_id": "p1"},
+            },
+        ])
+        quiet_notices = [row.get("text") for row in quiet.messages if row.get("kind") == "mode_notice"]
+        print(" same fact notices:", quiet_notices)
+        self.assertEqual(quiet_notices, [])
         self.assertEqual(
             [(card.user_text, card.plan_line) for card in replaced_index],
             [

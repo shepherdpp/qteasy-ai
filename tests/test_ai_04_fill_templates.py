@@ -224,7 +224,7 @@ class TestAi04FillTemplates(unittest.TestCase):
         self.assertEqual(factor_inputs.get("end"), "20240331")
 
     def test_six_sentences_with_model_match_table(self) -> None:
-        """有模型时协议键不算提及，可见槽值由原句写入，持有对比各句与无模型相同。"""
+        """有模型时协议里的非空值写入。原句不再补协议没交的槽。"""
 
         print("\n[TestAi04FillTemplates] 有模型六句协议与金句可见结果相同")
         window = kernel_window()
@@ -257,8 +257,7 @@ class TestAi04FillTemplates(unittest.TestCase):
         print(" tag benchmark:", _codes(tag_portfolio.get("benchmark")), "output:", tag_portfolio.get("benchmark_output"))
         self.assertEqual(_skills(tag), _CHAIN)
         self.assertIn("000300.SH", _codes(tag_portfolio.get("benchmark")))
-        # benchmark_output 只在协议里，句子没有对应的写法：协议键不算提及，不写入。
-        self.assertNotIn("benchmark_output", tag_portfolio)
+        self.assertEqual(tag_portfolio.get("benchmark_output"), "tag_along")
         self.assertEqual(tag_portfolio.get("mode"), "equal")
         self.assertNotIn("weights", tag_portfolio)
 
@@ -274,7 +273,7 @@ class TestAi04FillTemplates(unittest.TestCase):
         )
         print(" excess skills:", _skills(excess), "output:", _inputs(excess, "qt.ai.hp.portfolio").get("benchmark_output"))
         self.assertEqual(_skills(excess), _EXCESS_CHAIN)
-        self.assertNotIn("benchmark_output", _inputs(excess, "qt.ai.hp.portfolio"))
+        self.assertEqual(_inputs(excess, "qt.ai.hp.portfolio").get("benchmark_output"), "excess_only")
 
         both = _with_model(
             _EXCESS_CUM,
@@ -293,7 +292,7 @@ class TestAi04FillTemplates(unittest.TestCase):
         weighted = _with_model(
             _WEIGHTS,
             "research.hold_compare",
-            {"shares": "000001.SZ,000002.SZ", "weights": "6:4"},
+            {"shares": "000001.SZ,000002.SZ", "weights": "6:4", "mode": "weighted"},
         )
         weighted_portfolio = _inputs(weighted, "qt.ai.hp.portfolio")
         print(" weighted mode:", weighted_portfolio.get("mode"), "weights:", weighted_portfolio.get("weights"))
@@ -301,7 +300,6 @@ class TestAi04FillTemplates(unittest.TestCase):
         self.assertEqual(weighted_portfolio.get("mode"), "weighted")
         self.assertEqual(list(weighted_portfolio.get("weights") or []), [6.0, 4.0])
 
-        # factor_htype / return_htype 只在协议里：协议键不算提及，句子里的代码和日期照写，两格仍缺。
         factor = _with_model(
             _FACTOR,
             "research.factor_ic",
@@ -314,19 +312,18 @@ class TestAi04FillTemplates(unittest.TestCase):
             },
         )
         factor_inputs = _inputs(factor, "qt.ai.research.factor_ic_summary")
-        print(" factor inputs:", factor_inputs, "missing:", factor.steps[0].inputs.get("missing_info"))
-        self.assertEqual(_skills(factor), ["qt.ai.system.fallback"])
-        self.assertEqual(factor.steps[0].inputs.get("missing_info"), "factor_htype|return_htype")
+        print(" factor inputs:", factor_inputs, "skills:", _skills(factor))
+        self.assertEqual(_skills(factor), ["qt.ai.research.factor_ic_summary"])
         self.assertEqual(factor_inputs.get("shares"), "000001.SZ,000002.SZ")
+        self.assertEqual(factor_inputs.get("factor_htype"), "close")
+        self.assertEqual(factor_inputs.get("return_htype"), "volume")
         self.assertEqual(factor_inputs.get("start"), "20240101")
         self.assertEqual(factor_inputs.get("end"), "20240331")
-        self.assertNotIn("factor_htype", factor_inputs)
-        self.assertNotIn("return_htype", factor_inputs)
 
     def test_protocol_omits_mode_and_weights(self) -> None:
-        """句子写了等权就是 mode=equal，协议漏写也不抹掉；句子没写时协议里的 mode 和权重不写入。"""
+        """协议没交 mode 就不写 equal。协议交出的权重照写，不从原句改掉。"""
 
-        print("\n[TestAi04FillTemplates] 协议漏 mode 和权重")
+        print("\n[TestAi04FillTemplates] 协议漏 mode，权重照协议")
         plan = _with_model(
             _EQUAL,
             "research.hold_compare",
@@ -334,9 +331,8 @@ class TestAi04FillTemplates(unittest.TestCase):
         )
         portfolio = _inputs(plan, "qt.ai.hp.portfolio")
         print(" confirmable:", _confirmable(plan), "mode:", portfolio.get("mode"), "weights:", portfolio.get("weights"))
-        self.assertEqual(portfolio.get("mode"), "equal")
+        self.assertNotEqual(portfolio.get("mode"), "equal")
         self.assertFalse(portfolio.get("weights"))
-        self.assertTrue(_confirmable(plan))
 
         neutral = "600519 和 000858 做一条组合"
         bare = _with_model(
@@ -346,23 +342,30 @@ class TestAi04FillTemplates(unittest.TestCase):
         )
         bare_portfolio = _inputs(bare, "qt.ai.hp.portfolio")
         print(" neutral portfolio:", bare_portfolio, "confirmable:", _confirmable(bare))
-        self.assertNotIn("mode", bare_portfolio)
-        self.assertNotIn("weights", bare_portfolio)
+        self.assertEqual(bare_portfolio.get("mode"), "weighted")
+        self.assertEqual(list(bare_portfolio.get("weights") or []), [0.6, 0.4])
         self.assertNotIn("equal", _blob(bare))
-        self.assertNotIn("0.6", _blob(bare))
 
     def test_omitted_date_keys_keep_kernel_window(self) -> None:
-        """协议不写起止时，句中写出的八位或到某年仍照句写入；句子没有日期时才取内核窗口。"""
+        """协议交出的、原文收得成的日期写入；没交的那一端走内核窗口。原文对不上的八位拒绝并清空。"""
 
-        print("\n[TestAi04FillTemplates] 协议漏日期：句子里的日期照写，没写才用内核窗口")
+        print("\n[TestAi04FillTemplates] 协议日期对照原文")
         window = kernel_window()
         payload = {"shares": "000300.SH", "htype_names": "close"}
-        expected = {
-            _HISTORY_DAY: {"start": "20240315", "end": window["end"], "defaults": {"end": "default"}},
-            _HISTORY_YEAR: {"start": window["start"], "end": "20231231", "defaults": {"start": "default"}},
-        }
-        for query, want in expected.items():
-            plan = _with_model(query, "data.read", payload)
+        cases = (
+            (
+                _HISTORY_DAY,
+                {**payload, "start": "20240315"},
+                {"start": "20240315", "end": window["end"], "defaults": {"end": "default"}},
+            ),
+            (
+                _HISTORY_YEAR,
+                {**payload, "end": "20231231"},
+                {"start": window["start"], "end": "20231231", "defaults": {"start": "default"}},
+            ),
+        )
+        for query, sent, want in cases:
+            plan = _with_model(query, "data.read", sent)
             history = _inputs(plan, "qt.ai.data.history") or _inputs(plan, "qt.ai.data.read")
             defaults = (plan.assumptions or {}).get("slot_defaults") or {}
             print(" query:", query)
@@ -372,18 +375,16 @@ class TestAi04FillTemplates(unittest.TestCase):
             self.assertEqual(history.get("start"), want["start"])
             self.assertEqual(history.get("end"), want["end"])
             self.assertEqual(defaults, want["defaults"])
-        # 句子里没有日期：协议里的日期不是提及，两端都取内核窗口。
         plan = _with_model(
             "读取历史 close 000300.SH",
             "data.read",
             {**payload, "start": "20240315", "end": "20231231"},
         )
         history = _inputs(plan, "qt.ai.data.history")
-        defaults = (plan.assumptions or {}).get("slot_defaults") or {}
-        print(" no date in sentence:", history, defaults)
-        self.assertEqual(history.get("start"), window["start"])
-        self.assertEqual(history.get("end"), window["end"])
-        self.assertEqual(defaults, {"start": "default", "end": "default"})
+        print(" dates not in sentence:", history, "pending:", _pending_names(plan))
+        self.assertNotEqual(history.get("start"), "20240315")
+        self.assertNotEqual(history.get("end"), "20231231")
+        self.assertFalse(_confirmable(plan))
         self.assertNotIn("20240315", json.dumps(history, ensure_ascii=False))
         self.assertNotIn("20231231", json.dumps(history, ensure_ascii=False))
 
@@ -406,7 +407,7 @@ class TestAi04FillTemplates(unittest.TestCase):
         self.assertNotIn("qt.ai.hp.normalize", _skills(plan))
 
     def test_illegal_protocol_does_not_use_table(self) -> None:
-        """金句配上非法填槽文本时，句子里写出的代码和等权仍照句写入，计划可确认。"""
+        """金句配上非法填槽文本时，不从原句补代码或等权，计划不可确认。"""
 
         print("\n[TestAi04FillTemplates] 金句加非法协议")
         plan = _plan(
@@ -420,10 +421,10 @@ class TestAi04FillTemplates(unittest.TestCase):
         portfolio = _inputs(plan, "qt.ai.hp.portfolio")
         print(" confirmable:", _confirmable(plan), "skills:", _skills(plan))
         print(" shares:", kline.get("shares"), "mode:", portfolio.get("mode"))
-        self.assertTrue(_confirmable(plan))
-        self.assertEqual(_skills(plan), _CHAIN)
-        self.assertEqual(_share_items(kline), [("600519.SH", "confirmed"), ("000858.SZ", "confirmed")])
-        self.assertEqual(portfolio.get("mode"), "equal")
+        self.assertFalse(_confirmable(plan))
+        self.assertEqual(_skills(plan), ["qt.ai.system.fallback"])
+        self.assertFalse(_share_items(kline))
+        self.assertNotEqual(portfolio.get("mode"), "equal")
 
     def test_window_sentence_is_not_a_template(self) -> None:
         """过去 3 年的长句不在表上，不猜代码、等权或基准。"""

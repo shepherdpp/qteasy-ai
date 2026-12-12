@@ -56,9 +56,9 @@ class TestAiProcessReceipt(unittest.TestCase):
         self.registry = build_default_registry()
 
     def test_compose_open_is_saved_before_the_graph_returns(self) -> None:
-        """组图回调还没返回时，磁盘上已是已答，并有开放计划占位。"""
+        """组图回调还没返回时，原卡已答，待答已清空。"""
 
-        print("\n[TestAiProcessReceipt] 组图前已落盘回执与占位")
+        print("\n[TestAiProcessReceipt] 组图前原卡已答、待答已清空")
         calls = []
         with tempfile.TemporaryDirectory() as temp_dir:
             store = MemoryStore(base_dir=temp_dir)
@@ -83,15 +83,35 @@ class TestAiProcessReceipt(unittest.TestCase):
             seen = fake.seen
             texts = [str(row.get("text") or "") for row in (seen.messages if seen else [])]
             pending = None if seen is None or seen.task is None else seen.task.pending_clarification
+            answered = [
+                row for row in ((seen.messages if seen else []) or [])
+                if str(row.get("kind") or "") == "clarify"
+                and str((row.get("payload") or {}).get("status") or "") == "answered"
+            ]
             plan = second.get("plan") or {}
             skills = [step.get("skill_name") for step in (plan.get("steps") or [])]
             print(" texts:", texts)
             print(" calls:", calls)
+            print(
+                " answered during compose:",
+                [
+                    (
+                        (row.get("payload") or {}).get("status"),
+                        (row.get("payload") or {}).get("answer"),
+                    )
+                    for row in answered
+                ],
+            )
             print(" pending during compose:", pending)
             print(" skills:", skills)
             self.assertIsNotNone(seen)
             self.assertEqual(calls, [])
-            self.assertTrue((pending or {}).get("intent_authored"))
+            self.assertEqual(len(answered), 1)
+            self.assertEqual(
+                (answered[0].get("payload") or {}).get("answer"),
+                "confirm_open_intent",
+            )
+            self.assertIsNone(pending)
             self.assertEqual(
                 skills,
                 ["qt.ai.data.kline", "qt.ai.hp.returns", "qt.ai.hp.plot"],

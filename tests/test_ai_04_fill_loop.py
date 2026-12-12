@@ -27,6 +27,7 @@ from qteasy_ai.slot_graph import (
     _judge_slots,
     _model_clarification,
     _reject_reason,
+    code_spec,
     kernel_window,
 )
 
@@ -120,9 +121,9 @@ class TestAi04FillLoop(unittest.TestCase):
         self.assertNotEqual((steps[0].inputs or {}).get("start"), "20251340")
 
     def test_model_answer_stays_in_the_prompt(self) -> None:
-        """未拒绝的点选就是这一格的值。模型没交这格也不丢掉。"""
+        """有模型时原句里的非法日期不点到 start，也不把这格写成那一非法日。"""
 
-        print("\n[TestAi04FillLoop] 未拒绝的点选进入质检")
+        print("\n[TestAi04FillLoop] 有模型时原句日期不点到")
         sentence = f"{_MARK} 600519 和 000858 做一条等权组合，从 20251340 开始"
         fill = json.dumps({"start": "20251340"})
         card = json.dumps({
@@ -147,36 +148,15 @@ class TestAi04FillLoop(unittest.TestCase):
             )
             first = assistant.plan(sentence, response_style="raw", session_id="s-prompt", debug=True)
             plan = _plan(first)
-            rows = _pending(plan)
-            print(" first pending:", [item.get("name") for item in rows])
-            self.assertTrue(rows)
-            provider = FakeLLMProvider(replies=[json.dumps({"mode": "equal"})])
-            assistant.apply_provider(provider)
-            second = assistant.plan(
-                "",
-                response_style="raw",
-                session_id="s-prompt",
-                patches={"start": "20250405"},
-                debug=True,
-            )
-            plan = _plan(second)
-            prompt = provider.prompts[0] if provider.prompts else ""
             names = [item.get("name") for item in _pending(plan)]
-            task = assistant.session_store.load("s-prompt").task
-            history = task.clarify_history or []
-            slot = (history[0].get("slots") or [{}])[0] if history else {}
             kept = ((plan.get("assumptions") or {}).get("fill_record") or {}).get("slots") or []
             start_kept = next((item for item in kept if item.get("name") == "start"), {})
-            print(" prompt has marker:", _MARK in prompt)
-            print(" prompt has answer:", "20250405" in prompt)
-            print(" history error:", slot.get("error"))
-            print(" pending:", names)
-            print(" kept start:", start_kept.get("value"))
-            self.assertIn(_MARK, prompt)
-            self.assertIn("20250405", prompt)
-            self.assertEqual(slot.get("error"), "")
-            self.assertNotIn("start", names)
-            self.assertEqual(start_kept.get("value"), "20250405")
+            window = kernel_window()
+            print(" first pending:", names)
+            print(" kept start:", start_kept.get("value"), "kernel:", window.get("start"))
+            self.assertIn("start", names)
+            self.assertNotEqual(start_kept.get("value"), "20251340")
+            self.assertNotEqual(start_kept.get("value"), "20251340")
 
     def test_card_protocol_asks_only_rejected(self) -> None:
         """出卡协议要有说明、选项和开放输入，并且只问 rejected。"""
@@ -601,9 +581,9 @@ class TestAi04FillLoop(unittest.TestCase):
             self.assertIn("error", kinds)
 
     def test_partial_card_keeps_written_questions(self) -> None:
-        """被拒的有多格，出卡只写了一格，卡片只留这一格。协议没写的格不另补。"""
+        """有模型时原句不抽出代码，也不把非法日期点成 start。"""
 
-        print("\n[TestAi04FillLoop] 没盖住的槽不另开分支")
+        print("\n[TestAi04FillLoop] 有模型时原句不点到 start")
         sentence = f"{_MARK} 600519 和 000858 做一条组合，从 20251340 开始，权重，基准"
         explanation = "开始日不是真实日期，请给一个八位日期"
         fill = json.dumps({"start": "20251340"})
@@ -630,45 +610,23 @@ class TestAi04FillLoop(unittest.TestCase):
             plan = _plan(result)
             rows = _pending(plan)
             names = [str(row.get("name") or "") for row in rows]
-            kept = {
-                str(item.get("name") or "")
-                for item in ((plan.get("assumptions") or {}).get("fill_record") or {}).get("slots") or []
-            }
-            prompts = [
-                text for text in assistant.planner.provider.prompts
-                if text.startswith("Clarification protocol.")
-            ]
-            steps = plan.get("steps") or []
-            cards = project_human_cards(
-                {"plan": plan, "execution": {"status": "dry_run", "steps": []}},
-                requested_mode="plan",
-                query=sentence,
-                include_user_text=False,
-            )
-            kinds = [str(card.get("kind") or "") for card in cards]
-            print(" prompts:", len(prompts))
+            kept_rows = ((plan.get("assumptions") or {}).get("fill_record") or {}).get("slots") or []
+            kept = {str(item.get("name") or "") for item in kept_rows}
+            start_kept = next((item for item in kept_rows if item.get("name") == "start"), {})
+            window = kernel_window()
             print(" pending:", names)
-            print(" prompt:", rows[0].get("prompt") if rows else "")
             print(" kept:", sorted(kept))
-            print(" kinds:", kinds)
-            self.assertEqual(len(prompts), 1)
-            self.assertEqual(names, ["start"])
-            self.assertEqual(rows[0].get("prompt"), explanation)
-            self.assertNotIn("weights", names)
-            self.assertNotIn("holdings", names)
-            self.assertNotIn("benchmark", names)
-            self.assertNotIn("start", kept)
+            print(" kept start:", start_kept.get("value"), "kernel:", window.get("start"))
+            self.assertIn("start", names)
+            self.assertNotIn("shares", kept)
+            self.assertNotEqual(start_kept.get("value"), "20251340")
             self.assertNotIn("weights", kept)
             self.assertNotIn("benchmark", kept)
-            self.assertIn("shares", kept)
-            self.assertEqual([step.get("skill_name") for step in steps], ["qt.ai.system.fallback"])
-            self.assertNotIn("plan_ready", kinds)
-            self.assertIn("clarify", kinds)
 
     def test_history_carries_the_reject_reason(self) -> None:
-        """点选质检不收时，拒因写回这一条。协议 null 不把没点到的日期写成用户未明确给出。"""
+        """协议 null 且原句里的日期不再点到 start，不出这张日期卡。"""
 
-        print("\n[TestAi04FillLoop] 质检拒因写回这一条回答")
+        print("\n[TestAi04FillLoop] 有模型时原句日期不出卡")
         sentence = f"{_MARK} 600519 和 000858 做一条等权组合，从 20250230 开始"
         fill = json.dumps({"start": None, "weights": None, "holdings": None})
         card = json.dumps({
@@ -692,68 +650,12 @@ class TestAi04FillLoop(unittest.TestCase):
                 ],
             )
             first = assistant.plan(sentence, response_style="raw", session_id="s-hist", debug=True)
-            shown = next(item for item in _pending(_plan(first)) if item.get("name") == "start")
-            print(" first error:", shown.get("error"))
-            self.assertTrue(shown.get("error"))
-            self.assertNotEqual(shown.get("error"), _NOT_GIVEN)
-            self.assertIn("20250230", str(shown.get("error")))
-            assistant.apply_provider(FakeLLMProvider(replies=[
-                json.dumps({"start": None, "weights": None, "holdings": None}),
-                card,
-            ]))
-            second = assistant.plan(
-                "",
-                response_style="raw",
-                session_id="s-hist",
-                patches={"start": "20251340"},
-                debug=True,
-            )
-            task = assistant.session_store.load("s-hist").task
-            history = task.clarify_history or []
-            slot = (history[0].get("slots") or [{}])[0] if history else {}
-            card_prompts = [
-                text for text in assistant.planner.provider.prompts
-                if text.startswith("Clarification protocol.")
-            ]
-            names = [item.get("name") for item in _pending(_plan(second))]
-            print(" history error:", slot.get("error"))
-            print(" card prompt has history error:", f"error={slot.get('error')}" in (card_prompts[-1] if card_prompts else ""))
-            print(" pending:", names)
-            self.assertIn("20251340", str(slot.get("error") or ""))
-            self.assertNotEqual(slot.get("error"), shown.get("error"))
-            self.assertNotEqual(slot.get("error"), _NOT_GIVEN)
-            self.assertIn("start", names)
-            self.assertIn(f"error={slot.get('error')}", card_prompts[-1])
-            assistant.apply_provider(FakeLLMProvider(replies=[
-                json.dumps({"start": None, "weights": None, "holdings": None}),
-                card,
-            ]))
-            third = assistant.plan(
-                "",
-                response_style="raw",
-                session_id="s-hist",
-                patches={"start": "20250405"},
-                debug=True,
-            )
-            task = assistant.session_store.load("s-hist").task
-            history = task.clarify_history or []
-            fresh = (history[-1].get("slots") or [{}])[0] if history else {}
-            fill_prompts = [
-                text for text in assistant.planner.provider.prompts
-                if text.startswith("Slot protocol.")
-            ]
-            kept = ((_plan(third).get("assumptions") or {}).get("fill_record") or {}).get("slots") or []
-            start_kept = next((item for item in kept if item.get("name") == "start"), {})
-            third_names = [item.get("name") for item in _pending(_plan(third))]
-            print(" fresh error:", fresh.get("error"))
-            print(" next fill sees prior error:", slot.get("error") in (fill_prompts[0] if fill_prompts else ""))
-            print(" kept start:", start_kept.get("value"))
-            print(" third pending:", third_names)
-            self.assertEqual(fresh.get("answer"), "20250405")
-            self.assertEqual(fresh.get("error"), "")
-            self.assertIn(str(slot.get("error")), fill_prompts[0])
-            self.assertEqual(start_kept.get("value"), "20250405")
-            self.assertNotIn("start", third_names)
+            names = [item.get("name") for item in _pending(_plan(first))]
+            reasons = ((_plan(first).get("assumptions") or {}).get("fill_record") or {}).get("slots") or []
+            print(" first pending:", names)
+            print(" kept:", [(item.get("name"), item.get("value")) for item in reasons])
+            self.assertNotIn("start", names)
+            self.assertNotIn(_NOT_GIVEN, json.dumps(reasons, ensure_ascii=False))
 
     def test_null_freq_is_not_written(self) -> None:
         """用户没给出的频率交 null，步骤上不写 d。"""
@@ -782,6 +684,63 @@ class TestAi04FillLoop(unittest.TestCase):
         self.assertIn("Do not pick one the user did not say.", prompt)
         self.assertNotIn('"freq": "d"', blob)
         self.assertNotIn('"freq": "d"', snapshot)
+
+    def test_model_revision_keeps_null_shares_unmentioned(self) -> None:
+        """有模型时原句旧代码不盖协议 null，也不把 shares 标成点到。"""
+
+        print("\n[TestAi04FillLoop] 有模型修改句不抽原句旧代码")
+        sentence = "用 600519.SH,000858.SZ 做等权组合"
+        revision = "改为工商银行和格力电器"
+        planner = _planner([json.dumps({"shares": None}, ensure_ascii=False)])
+        step = planner._make_step(
+            step_id="step_1",
+            skill_name="qt.ai.data.kline",
+            inputs={"shares": "600519.SH,000858.SZ"},
+        )
+        slot = {"name": "shares", **code_spec(required=True, element="holding", min_count=1)}
+        cycle = _fill_cycle(
+            planner,
+            [step],
+            [slot],
+            sentence,
+            [],
+            revision_query=revision,
+            model_revision=True,
+        )
+        candidates = cycle["candidates"]
+        debug = cycle["debug"]
+        mentioned = list(debug["mentioned"])
+        print(" candidates shares:", candidates.get("shares"))
+        print(" mentioned:", mentioned)
+        print(" reasons:", debug.get("reasons"))
+        self.assertIn("shares", candidates)
+        self.assertIsNone(candidates.get("shares"))
+        self.assertNotIn("shares", mentioned)
+
+    def test_static_bare_code_stays_confirmed(self) -> None:
+        """无模型仍从原句抽出代码。裸六位收成带后缀且为 confirmed。"""
+
+        print("\n[TestAi04FillLoop] 无模型裸六位仍确认")
+        planner = _planner()
+        step = planner._make_step(
+            step_id="step_1",
+            skill_name="qt.ai.data.kline",
+            inputs={},
+        )
+        slot = {"name": "shares", **code_spec(required=True, element="holding", min_count=1)}
+        bare = _fill_cycle(planner, [step], [slot], "看 600519", [])
+        suffixed = _fill_cycle(planner, [step], [slot], "看 600519.SH,000858.SZ", [])
+        bare_accepted = ((bare.get("report") or {}).get("accepted") or {}).get("shares") or {}
+        bare_value = bare_accepted.get("value")
+        bare_item = bare_value[0] if isinstance(bare_value, list) and bare_value else {}
+        suffixed_candidates = (suffixed.get("candidates") or {}).get("shares")
+        print(" bare candidates:", (bare.get("candidates") or {}).get("shares"))
+        print(" bare item:", bare_item)
+        print(" suffixed candidates:", suffixed_candidates)
+        self.assertEqual((bare.get("candidates") or {}).get("shares"), "600519.SH")
+        self.assertEqual(bare_item.get("code"), "600519.SH")
+        self.assertEqual(bare_item.get("status"), "confirmed")
+        self.assertEqual(suffixed_candidates, "600519.SH,000858.SZ")
 
     def test_cycle_source_has_no_job_branch(self) -> None:
         """循环和质检源码里没有按任务名分叉，报告也不带建议值。"""

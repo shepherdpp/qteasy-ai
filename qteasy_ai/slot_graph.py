@@ -317,14 +317,18 @@ def code_spec(*, required: bool, element: str = "", min_count: int = 0) -> Dict[
         "constraint": (
             "Exchange codes with a suffix, separated by English commas. "
             "Do not submit company names. Do not invent a code the user did not write. "
-            "For an item list, still submit these codes. "
-            "Do not submit code=name, and do not submit the internal item structure."
+            "Do not submit the internal item structure."
         ),
     }
     if element:
         spec["element"] = element
         spec["cardinality"] = "many"
         spec["min_count"] = int(min_count)
+        spec["constraint"] = (
+            "Submit company names, full names, aliases, bare numbers, and other short names "
+            "as an item with mention and a proposed exchange code. "
+            "Do not write the name in the code field."
+        )
     return spec
 
 
@@ -1515,7 +1519,7 @@ def _fill_cycle(
     model_revision: bool = False,
     held_back: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """一圈只出一次候选，再质检一次。协议键不是提及，点到与否对照原文。"""
+    """一圈只出一次候选，再质检一次。有模型时不从原句抽槽。"""
 
     provider = getattr(planner, "provider", None)
     if provider is not None and model_revision:
@@ -1535,25 +1539,29 @@ def _fill_cycle(
     if str(revision_query or "").strip():
         source_text = source_text + "\n" + str(revision_query)
     protocol_benchmark = candidates.get("benchmark") if source == "model" else None
-    touched, extracted = _sentence_slot_hits(planner, projected, source_text)
     model_benchmark = source == "model" and any(
         str(slot.get("name") or "") == "benchmark" for slot in projected
     )
-    if model_benchmark:
-        extracted = {
-            name: value
-            for name, value in extracted.items()
-            if name != "benchmark"
-        }
-        touched = set(touched)
-        touched.discard("benchmark")
-    for name, value in extracted.items():
-        if value in (None, "", []):
-            continue
-        candidates[name] = value
+    if source != "model":
+        touched, extracted = _sentence_slot_hits(planner, projected, source_text)
+        # 剥基准只跟着这次抽槽。有模型时不调用抽槽，这段不在模型臂执行。
+        if model_benchmark:
+            extracted = {
+                name: value
+                for name, value in extracted.items()
+                if name != "benchmark"
+            }
+            touched = set(touched)
+            touched.discard("benchmark")
+        for name, value in extracted.items():
+            if value in (None, "", []):
+                continue
+            candidates[name] = value
+        mentioned = set(touched)
+    else:
+        mentioned = set()
     for name, row in open_rows.items():
         candidates[name] = row.get("answer")
-    mentioned = set(touched)
     if model_benchmark:
         if _benchmark_role(source_text):
             mentioned.add("benchmark")
@@ -1565,6 +1573,11 @@ def _fill_cycle(
             candidates.pop("benchmark", None)
     for name in open_rows:
         mentioned.add(str(name))
+    if source == "model":
+        for name, value in candidates.items():
+            if value in (None, "", []):
+                continue
+            mentioned.add(str(name))
     if source == "template":
         for key, value in candidates.items():
             if str(key) == "mode" or value in (None, "", []):
@@ -1592,6 +1605,7 @@ def _fill_cycle(
         "protocol": protocol,
         "candidates": dict(candidates),
         "reasons": dict(report.get("rejected") or {}),
+        "mentioned": sorted(str(name) for name in mentioned),
     }
     planner._fill_debug_entry = debug
     return {"report": report, "candidates": candidates, "debug": debug}

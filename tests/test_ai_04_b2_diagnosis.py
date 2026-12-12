@@ -9,6 +9,7 @@
 # 问句省略步骤，可选槽有默认但不追问。
 # ======================================
 
+import json
 import tempfile
 import unittest
 from datetime import date
@@ -154,8 +155,19 @@ class TestAi04B2Diagnosis(unittest.TestCase):
         """波动和收益都进 data.summary，只换统计技能。没写视图时仍是 shape。"""
 
         print("\n[TestAi04B2] 波动与收益换技能")
-        vol = plan_job(build_default_registry(), "沪深300今年波动率和交易天数 000300.SH", "data.summary")
-        ret = plan_job(build_default_registry(), "沪深300今年收益和交易天数 000300.SH", "data.summary")
+        held = json.dumps({"shares": "000300.SH"}, ensure_ascii=False)
+        vol = plan_job(
+            build_default_registry(),
+            "沪深300今年波动率和交易天数 000300.SH",
+            "data.summary",
+            replies=[held],
+        )
+        ret = plan_job(
+            build_default_registry(),
+            "沪深300今年收益和交易天数 000300.SH",
+            "data.summary",
+            replies=[held],
+        )
         vol_names = _names(vol.steps)
         ret_names = _names(ret.steps)
         print(" vol job:", vol.planner_trace.get("intent_job"), vol_names)
@@ -180,9 +192,16 @@ class TestAi04B2Diagnosis(unittest.TestCase):
 
         print("\n[TestAi04B2] 窗口、对数和 5 日收益")
         closes = [10.0 + (i % 5) * 0.7 + i * 0.15 for i in range(30)]
-        window_plan = plan_job(build_default_registry(), "000300.SH 60日波动率", "data.summary")
-        log_plan = plan_job(build_default_registry(), "000300.SH 的对数收益", "data.summary")
-        period_plan = plan_job(build_default_registry(), "000300.SH 的5日收益", "data.summary")
+        held = json.dumps({"shares": "000300.SH"}, ensure_ascii=False)
+        window_plan = plan_job(
+            build_default_registry(), "000300.SH 60日波动率", "data.summary", replies=[held]
+        )
+        log_plan = plan_job(
+            build_default_registry(), "000300.SH 的对数收益", "data.summary", replies=[held]
+        )
+        period_plan = plan_job(
+            build_default_registry(), "000300.SH 的5日收益", "data.summary", replies=[held]
+        )
         print(" window job:", window_plan.planner_trace.get("intent_job"), "window:", _accepted(window_plan, "qt.ai.hp.volatility"))
         print(" log job:", log_plan.planner_trace.get("intent_job"), "method:", _accepted(log_plan, "qt.ai.hp.returns"))
         print(" period job:", period_plan.planner_trace.get("intent_job"), "periods:", _accepted(period_plan, "qt.ai.hp.returns"))
@@ -217,8 +236,21 @@ class TestAi04B2Diagnosis(unittest.TestCase):
         """今年是当年 1 月 1 日到 12 月 31 日。体检收齐两个代码，持有对比金句仍收三个。"""
 
         print("\n[TestAi04B2] 今年与多代码")
-        plan = plan_job(build_default_registry(), "000300.SH 今年波动率", "data.summary")
         today = date.today()
+        year_fill = json.dumps(
+            {
+                "shares": "000300.SH",
+                "start": f"{today.year:04d}0101",
+                "end": f"{today.year:04d}1231",
+            },
+            ensure_ascii=False,
+        )
+        plan = plan_job(
+            build_default_registry(),
+            "000300.SH 今年波动率",
+            "data.summary",
+            replies=[year_fill],
+        )
         start = f"{today.year:04d}0101"
         end = f"{today.year:04d}1231"
         from qteasy_ai.slot_graph import kernel_window
@@ -234,20 +266,27 @@ class TestAi04B2Diagnosis(unittest.TestCase):
         self.assertNotEqual(kline.get("start"), window["start"])
         self.assertIn("000300.SH", str(kline))
 
-        recent = plan_job(build_default_registry(), "000300.SH 近一年波动率", "data.summary")
+        recent = plan_job(
+            build_default_registry(),
+            "000300.SH 近一年波动率",
+            "data.summary",
+            replies=[json.dumps({"shares": "000300.SH"}, ensure_ascii=False)],
+        )
         recent_kline = _accepted(recent, "qt.ai.data.kline")
         print(" recent skills:", [step.skill_name for step in recent.steps])
         print(" recent:", recent_kline.get("start"), recent_kline.get("end"))
         print(" reason:", recent.steps[0].inputs.get("reason"))
-        self.assertEqual(recent.steps[0].skill_name, "qt.ai.system.fallback")
-        self.assertEqual(recent.steps[0].inputs.get("reason"), "missing_required_slots")
-        missing = str(recent.steps[0].inputs.get("missing_info") or "")
-        self.assertIn("start", missing.split("|"))
-        self.assertIn("end", missing.split("|"))
-        self.assertNotEqual(recent_kline.get("start"), window["start"])
+        self.assertIn("qt.ai.hp.volatility", _names(recent.steps))
+        self.assertEqual(recent_kline.get("start"), window["start"])
+        self.assertEqual(recent_kline.get("end"), window["end"])
         self.assertIn("000300.SH", str(recent_kline))
 
-        two = plan_job(build_default_registry(), "000001.SZ 和 000002.SZ 的波动率", "data.summary")
+        two = plan_job(
+            build_default_registry(),
+            "000001.SZ 和 000002.SZ 的波动率",
+            "data.summary",
+            replies=[json.dumps({"shares": "000001.SZ,000002.SZ"}, ensure_ascii=False)],
+        )
         two_kline = _accepted(two, "qt.ai.data.kline")
         print(" diagnosis shares:", two_kline.get("shares"), "job:", two.planner_trace.get("intent_job"))
         self.assertEqual(two.planner_trace.get("intent_job"), "data.summary")
@@ -271,7 +310,12 @@ class TestAi04B2Diagnosis(unittest.TestCase):
 
         print("\n[TestAi04B2] 扇出与投影")
         query = "kline summary of 000300.SH export png"
-        plan = plan_job(build_default_registry(), query, "data.summary")
+        plan = plan_job(
+            build_default_registry(),
+            query,
+            "data.summary",
+            replies=[json.dumps({"shares": "000300.SH"}, ensure_ascii=False)],
+        )
         names = _names(plan.steps)
         print(" job:", plan.planner_trace.get("intent_job"))
         print(" skills:", names)
@@ -324,6 +368,7 @@ class TestAi04B2Diagnosis(unittest.TestCase):
             "data.summary",
             relation="revise",
             session=state,
+            replies=[json.dumps({"shares": "000300.SH"}, ensure_ascii=False)],
         )
         slot = state.task.slots.get("window")
         vol = _accepted(plan, "qt.ai.hp.volatility")
@@ -365,6 +410,7 @@ class TestAi04B2Diagnosis(unittest.TestCase):
             "data.summary",
             relation="revise",
             session=state,
+            replies=[json.dumps({"shares": "000300.SH"}, ensure_ascii=False)],
         )
         print(" first:", _names(first.steps), "job:", first.planner_trace.get("intent_job"))
         print(" second:", _names(second.steps), "job:", second.planner_trace.get("intent_job"))

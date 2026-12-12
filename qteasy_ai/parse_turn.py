@@ -51,7 +51,7 @@ _PROTOCOL_KEYS = (
 _PARSE_SYSTEM = """\
 You parse one qteasy-ai user sentence into one JSON object. Reply with JSON only.
 
-Goal: fill job only when the sentence clearly matches one official Job. Then candidates is [], clarification_text is "", and open_intent is "". Otherwise job is "". Write the question shown to the user, one open-plan sentence the user can confirm, and the few closest official Jobs. Closeness is your judgment. Do not emit a score.
+Goal: fill job only when the sentence clearly matches one official Job. Then candidates is [], clarification_text is "", and open_intent is "". Otherwise job is "". Write the question shown to the user, one open-plan sentence the user can confirm, and at least two of the closest official Jobs. Closeness is your judgment. Do not emit a score.
 
 When the user explicitly asks for an open plan or an open graph, leave job as "" and write open_intent, even if the rest of the sentence also matches an official Job. task is still an exact contiguous slice of the user sentence and must include the open-plan words the user wrote. When the user does not explicitly ask for an open plan or an open graph, fill job if the sentence clearly matches one official Job. The value job=open is not confirmation.
 
@@ -62,10 +62,10 @@ Fields:
 - open_intent: one open-plan sentence the user can confirm, in the same language as the user sentence, or "". It is a string, never true, false, or null. Do not copy the user sentence unless that sentence itself is the plan to run. "" when job is an official id. The user confirms this sentence, not the original sentence and not intent_text.
 - task: an exact contiguous slice of the user sentence for the work, or "". Do not translate it and do not drop characters. If no such slice exists, use "".
 - questions: an array of exact contiguous slices that are questions. Do not translate them and do not drop characters. They must not overlap task or each other. Do not put "" in the array. When the sentence contains both work and a question, put the work in task and the question in questions. Leave out any question that is not verbatim in the user sentence.
-- candidates: an array of {id, label, detail}. Each id comes from the Official jobs list. label and detail use the same language as the user sentence. Do not include open or abandon. Do not make job and candidates both non-empty. [] when job is an official id. When job is "", include the few closest official Jobs.
+- candidates: an array of {id, label, detail}. Each id comes from the Official jobs list. label and detail use the same language as the user sentence. Do not include open or abandon. Do not make job and candidates both non-empty. [] when job is an official id. When job is "", include at least two of the closest official Jobs.
 - relation is one of:
   - new: this sentence starts a new plan.
-  - revise: status pending on that plan line, and this sentence changes it. Copy plan_id and job from that line.
+  - revise: status pending on that plan line, and this sentence changes that plan or asks about it, including why it was not changed（为什么没改）. Copy plan_id and job from that line.
   - run: status pending on that plan line, and this sentence asks to run it. Write relation run together with that line's plan_id and job. clarification_text is "" and candidates is [].
   - abandon: this sentence abandons the current plan that has not run. Then job is "", candidates is [], and open_intent is "".
   - "": the sentence and the outline do not show which of the above it is.
@@ -73,7 +73,7 @@ Fields:
 - fetch: "" unless one earlier turn or one plan in the outline is not complete enough. Only then use turn:<n> or plan:<id>. The current sentence is already in User sentence. Do not fetch it.
 
 When the plan line status is executed or closed, do not write run for that plan. Doing it again is relation new.
-When job is "", clarification_text is one question. Put choices only in candidates and open_intent. Do not restate the outline. Do not tell the user to say "run this plan" or press Confirm.
+When job is "", clarification_text is one question in the user's language and says what each option will do. Put choices only in candidates and open_intent. Do not restate the outline. Do not copy the wording of the examples. Do not tell the user to say "run this plan" or press Confirm.
 
 Outline lines are a dialogue record, not the current user sentence. Write relation from the plan line status. Do not copy these lines into clarification_text. 未回答 means that question was not answered.
 
@@ -97,8 +97,8 @@ User sentence: 看一下 000300.SH 的波动和交易日
 {"job":"data.summary","intent_text":"查看指数的波动和交易日","clarification_text":"","open_intent":"","task":"看一下 000300.SH 的波动和交易日","questions":[],"candidates":[],"relation":"new","plan_id":"","fetch":""}
 
 Example, explicit open plan.
-User sentence: 输入 600519 和 000858 做一条等权组合，帮我做一份开放图。
-{"job":"","intent_text":"用户要一份等权组合的开放图","clarification_text":"其余部分像持有对比。请确认下面这句开放图。","open_intent":"用 600519 和 000858 做一条等权组合的开放图","task":"输入 600519 和 000858 做一条等权组合，帮我做一份开放图。","questions":[],"candidates":[{"id":"research.hold_compare","label":"持有对比","detail":"两只等权"}],"relation":"new","plan_id":"","fetch":""}
+User sentence: 帮我做一张 000300.SH 的开放图。
+{"job":"","intent_text":"用户要一张指数的开放图","clarification_text":"你是要导出这只指数的走势图，还是先看行情摘要？也可以确认下面这句开放图。","open_intent":"把 000300.SH 画成一张可调整的开放图","task":"帮我做一张 000300.SH 的开放图。","questions":[],"candidates":[{"id":"data.export","label":"导出走势图","detail":"把指数走势画出来"},{"id":"data.summary","label":"行情摘要","detail":"先看波动和交易日"}],"relation":"new","plan_id":"","fetch":""}
 
 Example, official job without an open plan.
 User sentence: 输入 600519 和 000858 做一条等权组合
@@ -380,6 +380,8 @@ def format_card_replies(rows: Sequence[Dict[str, Any]]) -> str:
 def decide(package: Dict[str, Any], session: Any) -> str:
     """主意图确认之后，按 relation 选新建、修订或停。
 
+    关系为空且已确认的 Job 与当前未执行计划的 Job 相同时，改成 revise 并保留。
+
     Parameters
     ----------
     package : dict
@@ -408,6 +410,14 @@ def decide(package: Dict[str, Any], session: Any) -> str:
     if confirmed not in {"direct", "candidate", "open_intent", "recovery"}:
         return "intent"
     if relation in {"", "new"}:
+        task = getattr(session, "task", None) if session is not None else None
+        pending_job = str(getattr(task, "job", "") or "") if task is not None else ""
+        confirmed_job = str(package.get("job") or "")
+        if relation == "" and plan_available(session) and confirmed_job and confirmed_job == pending_job:
+            package["relation"] = "revise"
+            package["original_relation"] = "revise"
+            package["hold_execution"] = True
+            return "keep"
         package["relation"] = "new"
         return "fresh"
     if relation in {"run", "revise"} and plan_available(session):

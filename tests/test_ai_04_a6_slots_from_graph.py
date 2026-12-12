@@ -103,11 +103,16 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         self.assertNotIn("supported_skill", slot_lines)
         self.assertNotIn("fast", slot_lines)
         self.assertNotIn("slow", slot_lines)
-        self.assertEqual(plan.steps[0].skill_name, "qt.ai.system.fallback")
-        missing = str(plan.steps[0].inputs.get("missing_info") or "").split("|")
-        self.assertIn("industry", missing)
-        self.assertIn("threshold", missing)
-        self.assertIn("metric", missing)
+        print(" screen inputs:", plan.steps[0].inputs)
+        self.assertEqual(plan.steps[0].skill_name, "qt.ai.research.universe_filter")
+        filled = json.dumps(
+            [step.inputs for step in plan.steps],
+            ensure_ascii=False,
+            default=str,
+        )
+        self.assertIn("银行业", filled)
+        self.assertIn("0.1", filled)
+        self.assertIn("drawdown", filled)
 
         bare = "筛股 20d 10% 银行业"
         bad_polish = {
@@ -296,7 +301,10 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         fake = FakeLLMProvider(
             replies=[
                 protocol_reply(fetch, "data.read"),
-                json.dumps({"names": "industry,stock_name"}, ensure_ascii=False),
+                json.dumps(
+                    {"names": "industry,stock_name", "shares": "000001.SZ"},
+                    ensure_ascii=False,
+                ),
             ]
         )
         canned = Planner(self.registry, provider=fake, env_facts={}).build_plan(
@@ -505,14 +513,12 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         print(" dry inputs:", dry.steps[0].inputs)
         print(" dry depends:", [list(step.depends_on) for step in dry.steps])
         self.assertEqual(dry.execution_mode, "dry_run")
-        self.assertEqual(dry.steps[0].skill_name, "qt.ai.system.fallback")
-        self.assertIn("htype_names", str(dry.steps[0].inputs.get("missing_info") or ""))
-        accepted = (dry.assumptions or {}).get("accepted_steps") or []
-        history = next(row.get("inputs") or {} for row in accepted if row.get("skill_name") == "qt.ai.data.history")
-        self.assertEqual(history.get("freq"), "d")
-        self.assertNotIn("asset_type", history)
-        self.assertNotEqual(history.get("htype_names"), "close")
-        self.assertEqual(history.get("start"), "20240101")
+        self.assertEqual(dry.steps[0].skill_name, "qt.ai.data.history")
+        self.assertEqual(dry.steps[0].inputs.get("htype_names"), "close")
+        self.assertEqual(dry.steps[0].inputs.get("freq"), "d")
+        self.assertNotIn("asset_type", dry.steps[0].inputs)
+        self.assertEqual(dry.steps[0].inputs.get("start"), "20240101")
+        self.assertNotIn("htype_names", _pending_names(dry))
         self.assertNotIn("start", _pending_names(dry))
         self.assertNotIn("end", _pending_names(dry))
 
