@@ -506,6 +506,24 @@ def public_record(package: Dict[str, Any], *, plan_id: str) -> Dict[str, Any]:
     }
 
 
+def _plan_turn_material(user: str, cards: Sequence[Any]) -> str:
+    """计划轮的点名材料：问句、计划行和未截断的结果。不含计划就绪卡正文。"""
+
+    lines = [f"user: {user}"]
+    for card in cards:
+        for line in getattr(card, "clarify_lines", ()) or ():
+            shown = str(line or "").strip()
+            if shown:
+                lines.append(f"clarify: {shown}")
+        plan_line = str(getattr(card, "plan_line", "") or "").strip()
+        if plan_line:
+            lines.append(plan_line)
+        result = str(getattr(card, "result_text", "") or "").strip()
+        if result:
+            lines.append(f"result: {result}")
+    return "\n".join(lines)
+
+
 def load_material(
     spec: str,
     cards: Sequence[Any],
@@ -541,6 +559,8 @@ def load_material(
         if not matched:
             return "missing"
         user = str(getattr(matched[0], "user_text", "") or "")
+        if str(getattr(matched[0], "kind", "") or "") == "plan":
+            return _plan_turn_material(user, matched)
         answers = "\n".join(str(getattr(card, "answer_text", "") or "") for card in matched)
         return f"user_text: {user}\nanswer_text: {answers}".strip()
     if text.startswith("plan:"):

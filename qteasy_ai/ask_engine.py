@@ -563,16 +563,16 @@ def build_ask_history_index(
 ) -> List[AskHistoryCard]:
     """从 ``messages[]`` 现算一轮一条用户句的索引。
 
-    每个 ``user_text`` 区间只决定一次。能查到库的 Ask 占一轮，同一轮可以有多张卡。
-    没有成功 Ask 时，区间里有澄清、计划就绪或结果，就成一张计划卡。问句和答句来自
-    澄清载荷，计划号、Job 和状态来自计划号在整段消息里的事实，结果用结果卡正文。
-    没有用户句的碎片、失败 Ask、``error``、``executing`` 不占轮次。``result`` 附在
-    同一轮，不另占一轮。不按 ``plan_id`` 合并。不读 session 对象。
+    每个已经写入的 ``user_text`` 都占一轮。能查到库的 Ask 仍是 Ask 轮，同一轮可以有多张卡。
+    失败 Ask、只有错误或匹配说明、以及还没有任何卡片的用户句，也占一轮，上面只有用户原句。
+    问句和答句来自澄清载荷。计划号和状态来自计划号在整段消息里的事实。Job 按走到这一轮
+    为止、计划号与「任务 / Task」同时出现过的记录来取；后一次同现覆盖前一次。
+    ``result`` 附在同一轮，不另占一轮。不按 ``plan_id`` 合并。不读 session 对象。
 
     Parameters
     ----------
     messages : sequence of mapping
-        会话消息。当前这句若还没有回复卡，不会进入索引。
+        会话消息。当前这句若还没有写入，不会进入索引。
     knowledge_base : KnowledgeBase
         用来取成功 Ask 的标题和 ``summary``。计划卡不查库。
 
@@ -584,8 +584,13 @@ def build_ask_history_index(
 
     cards: List[AskHistoryCard] = []
     statuses = _plan_status_by_id(messages)
+    jobs: Dict[str, str] = {}
     turn = 0
     for user_text, rows in _user_text_spans(messages):
+        plan_id = _span_plan_id(rows)
+        found = _job_in_span(rows)
+        if plan_id and found:
+            jobs[plan_id] = found
         ask_cards = _ask_cards_in_span(rows, knowledge_base, user_text)
         if ask_cards:
             turn += 1
@@ -602,14 +607,11 @@ def build_ask_history_index(
                 for card in ask_cards
             )
             continue
-        if not any(str(row.get("kind") or "") in _PLAN_CARD_KINDS for row in rows):
-            continue
         clarify_lines: List[str] = []
         for row in rows:
             if str(row.get("kind") or "") != "clarify":
                 continue
             clarify_lines.extend(_clarify_lines_for(row))
-        plan_id = _span_plan_id(rows)
         turn += 1
         cards.append(
             AskHistoryCard(
@@ -621,7 +623,7 @@ def build_ask_history_index(
                 user_text=user_text,
                 answer_text="",
                 clarify_lines=tuple(clarify_lines),
-                plan_line=_plan_line(plan_id, _job_in_span(rows), statuses.get(plan_id, "pending")),
+                plan_line=_plan_line(plan_id, jobs.get(plan_id, ""), statuses.get(plan_id, "pending")),
                 result_text=_span_result_text(rows),
             )
         )

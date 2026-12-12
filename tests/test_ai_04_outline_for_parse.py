@@ -291,6 +291,71 @@ class TestAi04OutlineForParse(unittest.TestCase):
         self.assertNotIn("plan:", outline)
         self.assertNotIn("clarify:", outline)
 
+    def test_job_follows_the_plan_id_across_later_turns(self) -> None:
+        """Job 按计划号沿用。后一次同现覆盖。没有卡片的用户句仍留在提纲里。"""
+
+        print("\n[TestAi04OutlineForParse] 计划号把 Job 带到后面的轮次")
+        messages = [
+            {"kind": "user_text", "text": "做组合", "payload": {}},
+            {
+                "kind": "mode_notice",
+                "text": "任务 research.hold_compare。来源 llm。",
+                "payload": {"stage_id": "match"},
+            },
+            {"kind": "plan_ready", "text": "计划已就绪。", "payload": {"plan_id": "plan_5b017f63e773"}},
+            {"kind": "user_text", "text": "只带计划号", "payload": {}},
+            {
+                "kind": "clarify",
+                "text": "请再选。",
+                "payload": {
+                    "status": "answered",
+                    "answer_label": "持有对比",
+                    "plan_id": "plan_5b017f63e773",
+                    "pending": [{"prompt": "请再选。"}],
+                },
+            },
+            {"kind": "user_text", "text": "换成摘要", "payload": {}},
+            {
+                "kind": "mode_notice",
+                "text": "任务 data.summary。来源 llm。",
+                "payload": {"stage_id": "match"},
+            },
+            {"kind": "plan_ready", "text": "计划已更新。", "payload": {"plan_id": "plan_5b017f63e773"}},
+            {"kind": "user_text", "text": "之后仍是摘要", "payload": {}},
+            {
+                "kind": "clarify",
+                "text": "确认摘要。",
+                "payload": {
+                    "plan_id": "plan_5b017f63e773",
+                    "pending": [{"prompt": "确认摘要。"}],
+                },
+            },
+            {"kind": "user_text", "text": "另一份计划", "payload": {}},
+            {"kind": "plan_ready", "text": "另一份。", "payload": {"plan_id": "plan_other"}},
+            {"kind": "user_text", "text": "还没挂上卡片", "payload": {}},
+            {
+                "kind": "mode_notice",
+                "text": "Plan plan_5b017f63e773 was updated.",
+                "payload": {"plan_id": "plan_5b017f63e773"},
+            },
+        ]
+        outline = _outline(messages)
+        print(" outline:\n", outline)
+        for line in (
+            "plan: plan_5b017f63e773 research.hold_compare pending",
+            "plan: plan_5b017f63e773 data.summary pending",
+            "plan: plan_other pending",
+            "user: 还没挂上卡片",
+        ):
+            print(" has:", line, line in outline)
+            self.assertIn(line, outline)
+        self.assertEqual(outline.count("plan: plan_5b017f63e773 research.hold_compare pending"), 2)
+        self.assertEqual(outline.count("plan: plan_5b017f63e773 data.summary pending"), 2)
+        self.assertNotIn("plan: plan_other research.hold_compare", outline)
+        self.assertNotIn("plan: plan_other data.summary", outline)
+        self.assertNotIn("Plan plan_5b017f63e773 was updated.", outline)
+        self.assertNotIn("plan: plan_5b017f63e773 Plan", outline)
+
     def test_run_without_a_job_still_stops_on_the_intent_card(self) -> None:
         """relation 已是 run 但 job 仍空、主意图未确认时，关口仍停在意图卡。"""
 

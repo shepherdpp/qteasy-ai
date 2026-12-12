@@ -825,6 +825,9 @@ class ConversationState:
     def append_messages(self, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """追加可见对话；尾部同 kind+text+plan/run 跳过。最多 120 条。
 
+        同一 ``plan_id`` 的 ``plan_ready`` 就地替换。每次替换另追加一条
+        ``Plan <plan_id> was updated.``，这句不走尾部去重。
+
         Parameters
         ----------
         rows : list of dict
@@ -859,6 +862,16 @@ class ConversationState:
                             replaced = True
                             break
                 if replaced:
+                    notice = normalize_message(
+                        {
+                            "kind": "mode_notice",
+                            "text": f"Plan {pid} was updated.",
+                            "payload": {"plan_id": pid},
+                            "created_at": _utc_now_iso(),
+                        }
+                    )
+                    if notice is not None:
+                        self.messages.append(notice)
                     continue
             if item.get("kind") != "user_text":
                 key = self._message_dedupe_key(item)

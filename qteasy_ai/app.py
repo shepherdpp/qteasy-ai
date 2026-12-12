@@ -1805,12 +1805,14 @@ class QteasyAssistant:
             package["choice"] = matched
             package["card"] = "recover"
             package["open_intent"] = ""
+            self._seal_clarify(state, answer, option_answer_label(pending, answer))
             return self._build_parsed(state, package, utterance, profile, debug)
         if not recover and answer == CONFIRM_OPEN_ID:
             package["job"] = "open"
             package["confirmed"] = "open_intent"
             package["choice"] = CONFIRM_OPEN_ID
             package["card"] = "intent"
+            self._seal_clarify(state, answer, option_answer_label(pending, answer))
             return self._build_parsed(state, package, utterance, profile, debug)
         if not recover and matched:
             package["job"] = matched
@@ -1818,6 +1820,7 @@ class QteasyAssistant:
             package["choice"] = matched
             package["card"] = "intent"
             package["open_intent"] = ""
+            self._seal_clarify(state, answer, option_answer_label(pending, answer))
             return self._build_parsed(state, package, utterance, profile, debug)
         if recover:
             if state.task is not None:
@@ -1885,6 +1888,7 @@ class QteasyAssistant:
                 )
                 self.session_store.save(state)
             return self._same_intent_plan(state, pending, utterance), state
+        self._seal_clarify(state, answer, option_answer_label(pending, answer))
         official = []
         for item in row.get("options") or []:
             if not isinstance(item, dict):

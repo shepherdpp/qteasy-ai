@@ -103,6 +103,15 @@ def _prompt_examples(system: str) -> List[Dict[str, Any]]:
     return rows
 
 
+def _clarify_rows(state: Any) -> List[Dict[str, Any]]:
+    """会话里的澄清卡。"""
+
+    return [
+        item for item in (getattr(state, "messages", None) or [])
+        if isinstance(item, dict) and item.get("kind") == "clarify" and isinstance(item.get("payload"), dict)
+    ]
+
+
 def _seed(assistant: QteasyAssistant, sid: str, *, plan_id: str, status: str) -> None:
     """放一份还没执行的计划。"""
 
@@ -175,7 +184,14 @@ class TestAi04ParseOnce(unittest.TestCase):
             assistant = _assistant(temp_dir, [first, second, "{}"])
             state = assistant.session_store.load("s-fetch")
             state.append_user_text("TURN-ONE-FULL-SENTENCE")
-            state.append_messages([{"kind": "plan_ready", "text": "计划已生成", "payload": {}}])
+            state.append_messages([
+                {"kind": "plan_ready", "text": "计划已生成", "payload": {"plan_id": "plan_turn_one"}},
+                {
+                    "kind": "result",
+                    "text": "RESULT-TURN-ONE",
+                    "payload": {"plan_id": "plan_turn_one", "status": "success"},
+                },
+            ])
             assistant.session_store.save(state)
             calls: List[str] = []
             engine = assistant.planner.intent_engine
@@ -191,15 +207,20 @@ class TestAi04ParseOnce(unittest.TestCase):
             record = _record(plan)
             prompts = [item for item in assistant.planner.provider.prompts if "User sentence:" in item]
             debug_rows = (plan.get("planner_trace") or {}).get("parse_debug") or []
+            fetched = ""
+            if len(prompts) > 1 and "Fetched:\n" in prompts[1]:
+                fetched = prompts[1].split("Fetched:\n", 1)[1].split("\n\nUser sentence:", 1)[0]
             print(" parse chats:", len(prompts), "constitution calls:", len(calls))
-            print(" second has turn:", "TURN-ONE-FULL-SENTENCE" in prompts[-1] if prompts else False)
+            print(" fetched:", fetched)
+            print(" ready body in second prompt:", "计划已生成" in (prompts[1] if len(prompts) > 1 else ""))
             print(" job:", record.get("job"), "questions:", record.get("questions"))
             self.assertEqual(len(calls), 1)
             self.assertEqual(len(prompts), 2)
             self.assertNotIn("Fetched:", prompts[0])
             self.assertIn("Fetched:", prompts[1])
             self.assertIn("TURN-ONE-FULL-SENTENCE", prompts[1])
-            self.assertIn("计划已生成", prompts[1])
+            self.assertIn("RESULT-TURN-ONE", fetched)
+            self.assertNotIn("计划已生成", prompts[1])
             self.assertEqual(record.get("job"), "research.hold_compare")
             self.assertEqual(record.get("questions"), [_QUESTION])
             self.assertEqual(len(debug_rows), 2)
@@ -377,6 +398,27 @@ class TestAi04ParseOnce(unittest.TestCase):
             self.assertEqual(clicked_plan.get("plan_id"), "plan_keep")
             self.assertIsNone(assistant.planner.provider)
             self.assertTrue(_record(clicked_plan).get("executable"))
+            clicked_state = assistant.session_store.load("s-card")
+            clicked_cards = [
+                item for item in _clarify_rows(clicked_state) if item["payload"].get("intent_authored")
+            ]
+            from qteasy_ai.ask_engine import build_ask_history_index, render_session_outline
+            from qteasy_ai.knowledge_base import KnowledgeBase
+
+            clicked_outline = render_session_outline(
+                build_ask_history_index(clicked_state.messages, KnowledgeBase()),
+                fidelity="context",
+            )
+            print(
+                " click sealed:",
+                clicked_cards[-1]["payload"].get("status"),
+                clicked_cards[-1]["payload"].get("answer_label"),
+            )
+            print(" next outline:\n", clicked_outline)
+            self.assertEqual(clicked_cards[-1]["payload"].get("status"), "answered")
+            self.assertEqual(clicked_cards[-1]["payload"].get("answer_label"), "导出")
+            self.assertIn("请选一个官方 Job，或确认开放句。 / 导出", clicked_outline)
+            self.assertNotIn("请选一个官方 Job，或确认开放句。 / 未回答", clicked_outline)
 
             assistant.apply_provider(FakeLLMProvider(replies=[issued, "not json"]))
             _seed(assistant, "s-card", plan_id="plan_keep", status="ready")
@@ -403,6 +445,17 @@ class TestAi04ParseOnce(unittest.TestCase):
             self.assertIn("not built", str(recover_row.get("prompt") or ""))
             self.assertEqual(_record(opened_plan).get("questions"), ["OPEN-SENTENCE"])
             self.assertFalse(_record(opened_plan).get("executable"))
+            opened_state = assistant.session_store.load("s-card")
+            opened_hit = [
+                item for item in _clarify_rows(opened_state)
+                if item["payload"].get("answer_label") == "OPEN-SENTENCE"
+            ]
+            print(
+                " open sealed:",
+                [(item["payload"].get("status"), item["payload"].get("answer_label")) for item in opened_hit],
+            )
+            self.assertTrue(opened_hit)
+            self.assertEqual(opened_hit[-1]["payload"].get("status"), "answered")
 
             before = len(assistant.planner.provider.prompts)
             assistant.apply_provider(None)
@@ -428,6 +481,17 @@ class TestAi04ParseOnce(unittest.TestCase):
             self.assertIsNone(assistant.planner.provider)
             self.assertTrue(_record(recovered_plan).get("executable"))
             self.assertGreaterEqual(before, 1)
+            recovered_state = assistant.session_store.load("s-card")
+            recovered_cards = [
+                item for item in _clarify_rows(recovered_state) if item["payload"].get("recover_authored")
+            ]
+            print(
+                " recover sealed:",
+                recovered_cards[-1]["payload"].get("status"),
+                recovered_cards[-1]["payload"].get("answer_label"),
+            )
+            self.assertEqual(recovered_cards[-1]["payload"].get("status"), "answered")
+            self.assertEqual(recovered_cards[-1]["payload"].get("answer_label"), "摘要")
 
             assistant.apply_provider(None)
             _seed(assistant, "s-card", plan_id="plan_keep", status="ready")
@@ -809,6 +873,16 @@ class TestAi04ParseOnce(unittest.TestCase):
             self.assertNotIn("做一张开放步骤图", outline)
             self.assertEqual(state.task.user_query, utterance)
             self.assertTrue(_card(_plan(first)).get("intent_authored"))
+            replied = [
+                item for item in _clarify_rows(state)
+                if item["payload"].get("intent_authored") and item["payload"].get("status") == "answered"
+            ]
+            print(
+                " reply sealed:",
+                replied[-1]["payload"].get("answer_label") if replied else None,
+            )
+            self.assertTrue(replied)
+            self.assertEqual(replied[-1]["payload"].get("answer_label"), "做一张开放步骤图")
 
             second = assistant.plan(
                 "",
@@ -883,6 +957,15 @@ class TestAi04ParseOnce(unittest.TestCase):
             self.assertNotEqual(state.task.status, "done")
             self.assertNotIn(_UNSAFE, message_blob)
             self.assertTrue(_card(_plan(blocked)).get("intent_authored"))
+            blocked_status = [item["payload"].get("status") for item in _clarify_rows(state)]
+            print(" blocked statuses:", blocked_status)
+            self.assertNotIn("answered", blocked_status)
+            assistant.plan("", response_style="raw", session_id="s-block", answers=[""])
+            empty_state = assistant.session_store.load("s-block")
+            empty_status = [item["payload"].get("status") for item in _clarify_rows(empty_state)]
+            print(" empty statuses:", empty_status, "pending:", bool(empty_state.task.pending_clarification))
+            self.assertNotIn("answered", empty_status)
+            self.assertTrue(empty_state.task.pending_clarification)
 
             assistant.apply_provider(None)
             quiet = assistant.plan("没有候选项的开放句", response_style="raw", session_id="s-quiet")
@@ -918,3 +1001,59 @@ class TestAi04ParseOnce(unittest.TestCase):
             self.assertNotEqual(unsafe_state.task.status, "done")
             self.assertNotIn(_UNSAFE, "\n".join(str(item.get("text") or "") for item in unsafe_state.messages))
             self.assertTrue(_card(_plan(unsafe)).get("intent_authored"))
+
+            assistant.plan("跳过这张意图卡", response_style="raw", session_id="s-skip")
+            assistant.plan("", response_style="raw", session_id="s-skip", skip=True)
+            skip_state = assistant.session_store.load("s-skip")
+            skip_cards = _clarify_rows(skip_state)
+            from qteasy_ai.ask_engine import build_ask_history_index, render_session_outline
+            from qteasy_ai.knowledge_base import KnowledgeBase
+
+            skip_outline = render_session_outline(
+                build_ask_history_index(skip_state.messages, KnowledgeBase()),
+                fidelity="context",
+            )
+            print(" skip status:", skip_cards[-1]["payload"].get("status"))
+            print(" skip outline:\n", skip_outline)
+            self.assertEqual(skip_cards[-1]["payload"].get("status"), "skipped")
+            self.assertIn("未回答", skip_outline)
+
+            abandon_state = assistant.session_store.load("s-abandon")
+            abandon_state.start_task(query="要放弃的一句", job="")
+            abandon_pending = {
+                "pending": [{
+                    "name": "unresolved_intent",
+                    "prompt": "要不要放弃？",
+                    "options": [{"id": "abandon", "label": "放弃"}],
+                }],
+                "confirm_prompt": "要不要放弃？",
+            }
+            abandon_state.task.set_pending(abandon_pending)
+            abandon_state.append_messages([
+                {"kind": "user_text", "text": "要放弃的一句", "payload": {}},
+                {
+                    "kind": "clarify",
+                    "text": "要不要放弃？",
+                    "payload": {
+                        "pending": abandon_pending["pending"],
+                        "confirm_prompt": "要不要放弃？",
+                    },
+                },
+            ])
+            assistant.session_store.save(abandon_state)
+            assistant.plan(
+                "",
+                response_style="raw",
+                session_id="s-abandon",
+                patches={"unresolved_intent": "abandon"},
+            )
+            abandoned = assistant.session_store.load("s-abandon")
+            abandon_cards = _clarify_rows(abandoned)
+            abandon_outline = render_session_outline(
+                build_ask_history_index(abandoned.messages, KnowledgeBase()),
+                fidelity="context",
+            )
+            print(" abandon status:", abandon_cards[-1]["payload"].get("status"))
+            print(" abandon outline:\n", abandon_outline)
+            self.assertEqual(abandon_cards[-1]["payload"].get("status"), "skipped")
+            self.assertIn("要不要放弃？ / 未回答", abandon_outline)
