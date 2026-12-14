@@ -142,16 +142,37 @@ class TestAi04bDefaultInputs(unittest.TestCase):
                 )
             )
             rows = ((first.get("assumptions") or {}).get("clarification") or {}).get("pending") or []
+            by_name = {
+                str(item.get("name") or ""): item
+                for item in rows
+                if isinstance(item, dict)
+            }
+            shares_row = by_name.get("shares") or {}
+            freq_row = by_name.get("freq") or {}
             print(" entry pending:", [item.get("name") for item in rows])
-            self.assertEqual([item.get("name") for item in rows], ["shares"])
+            print(" shares prompt:", shares_row.get("prompt"))
+            print(" freq prompt:", freq_row.get("prompt"), "label:", freq_row.get("label"))
+            self.assertEqual([item.get("name") for item in rows], ["shares", "freq"])
+            self.assertEqual(shares_row.get("prompt"), "请给出证券代码")
+            self.assertEqual(freq_row.get("prompt"), "这是待确认的估算。")
+            self.assertNotIn("label", freq_row)
             assistant.apply_provider(
                 FakeLLMProvider(replies=[json.dumps(
-                    {"shares": "600519", "confidence": {"shares": "confirmed"}},
+                    {
+                        "shares": "600519",
+                        "freq": "d",
+                        "confidence": {"shares": "confirmed", "freq": "confirmed"},
+                    },
                     ensure_ascii=False,
                 )])
             )
             second = _raw_plan(
-                assistant.plan("", response_style="raw", session_id="open-kernel", answers=["600519"])
+                assistant.plan(
+                    "",
+                    response_style="raw",
+                    session_id="open-kernel",
+                    answers=["600519", "d"],
+                )
             )
             steps = list(second.get("steps") or [])
             pending = [

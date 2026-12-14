@@ -282,20 +282,39 @@ class TestAi04FillConfidence(unittest.TestCase):
             }
         ]
         step = planner._make_step(step_id="step_1", skill_name="qt.ai.data.kline", inputs={})
-        steps, _extras = _fill_graph(planner, [step], "看 600519 的行情", state, "")
+        steps, extras = _fill_graph(planner, [step], "看 600519 的行情", state, "")
         record = planner._fill_record or {}
         withheld = record.get("withheld") or {}
         shares = withheld.get("shares") or {}
         items = shares.get("value") if isinstance(shares.get("value"), list) else []
         skills = [item.skill_name for item in steps]
+        accepted = extras.get("accepted_steps") or []
+        kline_inputs = next(
+            (
+                dict(row.get("inputs") or {})
+                for row in accepted
+                if isinstance(row, dict) and row.get("skill_name") == "qt.ai.data.kline"
+            ),
+            {},
+        )
+        pending = (extras.get("clarification") or {}).get("pending") or []
+        card = next((row for row in pending if isinstance(row, dict) and row.get("name") == "shares"), {})
+        option_ids = [
+            str(item.get("id") or "")
+            for item in (card.get("options") or [])
+            if isinstance(item, dict)
+        ]
         print(" withheld shares:", shares)
         print(" skills:", skills)
+        print(" kline inputs:", kline_inputs)
+        print(" option ids:", option_ids)
         self.assertIn("shares", withheld)
         self.assertTrue(items)
         self.assertTrue(all(str(item.get("status") or "") == "pending" for item in items if isinstance(item, dict)))
         self.assertEqual(skills, [_FALLBACK])
-        blob = json.dumps([dict(item.inputs or {}) for item in steps], ensure_ascii=False)
-        self.assertNotIn("600519.SH", blob)
+        self.assertNotIn("600519.SH", json.dumps(kline_inputs, ensure_ascii=False))
+        self.assertNotIn("000001.SH", json.dumps(kline_inputs, ensure_ascii=False))
+        self.assertEqual(option_ids, ["600519.SH", "000001.SH"])
 
     def test_gold_sentence_still_keeps_codes(self) -> None:
         """无模型金句仍得到已经验收的两只代码。"""

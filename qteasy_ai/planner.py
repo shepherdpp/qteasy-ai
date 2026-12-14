@@ -523,6 +523,7 @@ class Planner:
             downgrade_reason = ""
             steps = compose_recipe(self, decision, query)
         elif skip:
+            self._fill_outline = str(getattr(task, "fill_outline", "") or "")
             decision = IntentDecision(
                 job=str(task.job or "clarify"),
                 flags=dict(task.flags or {}),
@@ -819,6 +820,26 @@ class Planner:
         outline, cards = self.outline_from(messages)
         return self.parse_fetched(raw, outline, cards, session, debug=debug)
 
+    def _keep_fill_outline(self, package: Dict[str, Any], task: Any) -> None:
+        """整包有提纲就写到已经就位的任务上。没有这个键就读任务上已有的。
+
+        Parameters
+        ----------
+        package : dict
+            这一次解析整包。点选和宪法包没有 ``outline``。
+        task : Task or None
+            这一次要保存的任务。还没有任务时不写。
+        """
+
+        if "outline" in package:
+            text = str(package.get("outline") or "")
+            if task is not None:
+                task.fill_outline = text
+            self._fill_outline = text
+            return
+        if task is not None:
+            self._fill_outline = str(getattr(task, "fill_outline", "") or "")
+
     def _plan_from_parsed(
         self,
         user_query: str,
@@ -831,11 +852,16 @@ class Planner:
         """确认后的整包才改图、填槽。未确认、放弃和宪法都不进填槽。"""
 
         package = dict(package or {})
-        self._fill_outline = str(package.get("outline") or "")
         task = getattr(session, "task", None) if session is not None else None
         old_job = str(getattr(task, "job", "") or "") if task is not None else ""
         existing_id = str(getattr(task, "plan_id", "") or "") if task is not None else ""
         action = decide(package, session)
+        confirmed = str(package.get("confirmed") or "")
+        unmatched_run = (
+            action == "intent"
+            and str(package.get("relation") or "") == "run"
+            and confirmed in {"direct", "candidate", "open_intent", "recovery"}
+        )
         if action == "fresh" and session is not None:
             if task is not None and str(getattr(task, "status", "") or "") in {"clarifying", "ready"}:
                 session.cancel_task()
@@ -844,13 +870,21 @@ class Planner:
             plan_id = new_plan_id()
         elif action == "keep":
             plan_id = existing_id or new_plan_id()
+        elif action == "execute":
+            plan_id = existing_id
         else:
-            if action == "intent" and session is not None and session.task is None:
+            if (
+                action == "intent"
+                and session is not None
+                and session.task is None
+                and not unmatched_run
+            ):
                 session.start_task(query=user_query)
             if action == "abandon" and session is not None and task is not None and str(getattr(task, "status", "") or "") in {"clarifying", "ready"}:
                 session.cancel_task()
             task = getattr(session, "task", None) if session is not None else None
-            plan_id = existing_id or new_plan_id()
+            plan_id = existing_id if unmatched_run else (existing_id or new_plan_id())
+        self._keep_fill_outline(package, task)
         material = str(package.get("fetched_material") or "").strip()
         if task is not None and material:
             task.intent_fetched = material
@@ -911,6 +945,21 @@ class Planner:
                 decision=IntentDecision(job="", source=str(package.get("source") or "rule"), rationale="intent_unconfirmed"),
                 plan_id=plan_id,
                 assumptions={"clarification": card},
+            )
+        if action == "execute":
+            self._fill_record = None
+            return self._emit_parsed(
+                user_query,
+                package,
+                steps=[],
+                decision=IntentDecision(
+                    job=str(package.get("job") or ""),
+                    flags=dict(package.get("flags") or {}),
+                    source=str(package.get("source") or "rule"),
+                    rationale="run_matched",
+                ),
+                plan_id=plan_id,
+                assumptions={"execute_existing": plan_id},
             )
         job = str(package.get("job") or "")
         fill_text = str(package.get("task") or "").strip() or str(package.get("open_intent") or "").strip() or user_query

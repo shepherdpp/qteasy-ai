@@ -422,10 +422,47 @@ def decide(package: Dict[str, Any], session: Any) -> str:
             return "keep"
         package["relation"] = "new"
         return "fresh"
-    if relation in {"run", "revise"} and plan_available(session):
-        return "keep"
+    if relation == "revise":
+        if plan_available(session):
+            return "keep"
+        package["relation"] = "new"
+        return "fresh"
+    if relation == "run":
+        if _run_matches(package, session):
+            package["hold_execution"] = False
+            return "execute"
+        return "intent"
     package["relation"] = "new"
     return "fresh"
+
+
+def _run_matches(package: Dict[str, Any], session: Any) -> bool:
+    """协议里的计划号和 Job 都等于当前未执行计划。不读用户句。
+
+    Parameters
+    ----------
+    package : dict
+        这一次解析整包。
+    session : ConversationState or None
+        当前会话。
+
+    Returns
+    -------
+    bool
+        两处都对上，并且计划还没执行时为 True。
+    """
+
+    if not plan_available(session):
+        return False
+    task = session.task
+    plan_id = str(package.get("plan_id") or "")
+    job = str(package.get("job") or "")
+    if not plan_id or not job:
+        return False
+    return (
+        plan_id == str(getattr(task, "plan_id", "") or "")
+        and job == str(getattr(task, "job", "") or "")
+    )
 
 
 def plan_available(session: Any) -> bool:

@@ -11,10 +11,12 @@
 
 import inspect
 import json
+import tempfile
 import unittest
 from typing import Any, Dict, List
 
-from qteasy_ai.app import build_default_registry
+from qteasy_ai.app import QteasyAssistant, build_default_registry
+from qteasy_ai.memory_store import MemoryStore
 from qteasy_ai.human_card import project_human_cards
 from qteasy_ai.planner import Planner
 from qteasy_ai.provider import FakeLLMProvider
@@ -39,6 +41,11 @@ _FALLBACK = "qt.ai.system.fallback"
 _CONTRACT = "Do not write the name in the code field."
 _OLD_SUBMIT = "Submit the answer as given."
 _OLD_KEEP = "Do not replace it with a legal value."
+_ESTIMATE_ZH = "这是待确认的估算。"
+_ESTIMATE_EN = "This is a pending estimate."
+_MARKER = "OUTLINE-MARKER"
+_HELD_CODE = "601398.SH"
+_BAD_DAY = "20241340"
 
 
 def _card_prompts(provider: FakeLLMProvider) -> List[str]:
@@ -322,3 +329,267 @@ class TestAi04FillCard(unittest.TestCase):
         self.assertEqual(cycle.count(marker), 1)
         self.assertGreater(pos, -1)
         self.assertLess(pos, bare)
+
+    def test_outline_stays_on_the_task_that_is_kept(self) -> None:
+        """换任务之后提纲在新任务上。补槽仍读到它。新一句换掉陈旧提纲。"""
+
+        print("\n[TestAi04FillCard] 提纲留在就位后的任务上")
+        work = "做一条等权组合"
+        fresh = "再看一行摘要"
+        parse = json.dumps(
+            {
+                "job": "research.hold_compare",
+                "intent_text": "equal weight",
+                "clarification_text": "",
+                "open_intent": "",
+                "task": work,
+                "questions": [],
+                "candidates": [],
+                "relation": "new",
+                "plan_id": "",
+                "fetch": "",
+            },
+            ensure_ascii=False,
+        )
+        pending_fill = json.dumps(
+            {"shares": _PAIR, "confidence": {"shares": "pending"}},
+            ensure_ascii=False,
+        )
+        asked = json.dumps(
+            {
+                "questions": [
+                    {
+                        "name": "shares",
+                        "explanation": "请确认持仓。",
+                        "options": [{"id": _HELD_CODE, "label": _HELD_CODE}],
+                        "open": {"label": "其它"},
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        )
+        null_fill = json.dumps({"shares": None}, ensure_ascii=False)
+        again = json.dumps(
+            {
+                "job": "data.summary",
+                "intent_text": "summary",
+                "clarification_text": "",
+                "open_intent": "",
+                "task": fresh,
+                "questions": [],
+                "candidates": [],
+                "relation": "new",
+                "plan_id": "",
+                "fetch": "",
+            },
+            ensure_ascii=False,
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            assistant = QteasyAssistant(
+                provider=FakeLLMProvider(replies=[parse, pending_fill, asked, null_fill, "{}", again, "{}"]),
+                registry=build_default_registry(),
+                memory_store=MemoryStore(base_dir=temp_dir),
+            )
+            state = assistant.session_store.load("s-outline")
+            state.start_task(query="已有计划", job="research.hold_compare")
+            state.task.status = "ready"
+            state.task.plan_id = "plan_old"
+            old_id = state.task.id
+            state.append_user_text(_MARKER + " " + _HELD_CODE)
+            assistant.session_store.save(state)
+            shown = assistant.plan(work, response_style="raw", session_id="s-outline")
+            task = assistant.session_store.load("s-outline").task
+            record = (shown.get("plan") or {}).get("assumptions", {}).get("parse_record") or {}
+            outline = str(getattr(task, "fill_outline", "") or "")
+            print(" task id:", task.id, "old:", old_id)
+            print(" fill_outline has marker:", _MARKER in outline)
+            print(" parse_record has marker:", _MARKER in json.dumps(record, ensure_ascii=False))
+            self.assertNotEqual(task.id, old_id)
+            self.assertIn(_MARKER, outline)
+            self.assertNotIn(_MARKER, json.dumps(record, ensure_ascii=False))
+
+            before = len(_fill_prompts(assistant.planner.provider))
+            before_cards = len(_card_prompts(assistant.planner.provider))
+            followed = assistant.plan(
+                "",
+                response_style="raw",
+                session_id="s-outline",
+                patches={"shares": "就用上面那两只"},
+            )
+            fill_now = _fill_prompts(assistant.planner.provider)[before:]
+            card_now = _card_prompts(assistant.planner.provider)[before_cards:]
+            blob = json.dumps(
+                [
+                    (step.get("inputs") or {})
+                    for step in ((followed.get("plan") or {}).get("steps") or [])
+                    if isinstance(step, dict)
+                ],
+                ensure_ascii=False,
+            )
+            print(" later fill has marker:", any(_MARKER in text for text in fill_now))
+            print(" later card has marker:", any(_MARKER in text for text in card_now))
+            print(" inputs have held code:", _HELD_CODE in blob)
+            self.assertTrue(fill_now)
+            self.assertTrue(all(_MARKER in text for text in fill_now))
+            self.assertTrue(card_now)
+            self.assertTrue(all(_MARKER in text for text in card_now))
+            self.assertNotIn(_HELD_CODE, blob)
+            self.assertNotIn(_MARKER, blob)
+
+            held = assistant.session_store.load("s-outline")
+            held.task.fill_outline = "STALE-OUTLINE"
+            prior = [dict(item) for item in (held.messages or []) if isinstance(item, dict)]
+            expected, _cards = assistant.planner.outline_from(prior)
+            assistant.session_store.save(held)
+            prompts_before = len(assistant.planner.provider.prompts)
+            assistant.plan(fresh, response_style="raw", session_id="s-outline")
+            renewed = assistant.session_store.load("s-outline").task
+            parse_prompt = ""
+            for text in assistant.planner.provider.prompts[prompts_before:]:
+                if "User sentence:" in text and fresh in text:
+                    parse_prompt = text
+            print(" stale in task:", "STALE-OUTLINE" in str(renewed.fill_outline))
+            print(" stale in parse:", "STALE-OUTLINE" in parse_prompt)
+            print(" outline equals prior render:", renewed.fill_outline == expected)
+            self.assertNotIn("STALE-OUTLINE", str(renewed.fill_outline))
+            self.assertNotIn("STALE-OUTLINE", parse_prompt)
+            self.assertEqual(renewed.fill_outline, expected)
+            self.assertIn(_MARKER, expected)
+
+    def test_omitted_withheld_slot_gets_an_estimate_question(self) -> None:
+        """模型没写到的暂扣槽补一条估算题。已经写好的拒绝题保持原文。"""
+
+        print("\n[TestAi04FillCard] 漏写的暂扣补估算题")
+        sentence = "做一条等权组合"
+        fill = json.dumps(
+            {
+                "shares": _PAIR,
+                "start": _BAD_DAY,
+                "confidence": {"shares": "pending", "start": "confirmed"},
+            },
+            ensure_ascii=False,
+        )
+        kept = "请给出开始日"
+        card = json.dumps(
+            {
+                "questions": [
+                    {
+                        "name": "start",
+                        "explanation": kept,
+                        "options": [{"id": "20240101", "label": "20240101"}],
+                        "open": {"label": "其它"},
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        )
+        provider = FakeLLMProvider(replies=[fill, card])
+        planner = Planner(build_default_registry(), provider=provider, env_facts={})
+        step = planner._make_step(step_id="step_1", skill_name="qt.ai.data.kline", inputs={})
+        _steps, extras = _fill_graph(planner, [step], sentence, None, "")
+        pending = (extras.get("clarification") or {}).get("pending") or []
+        by_name = {str(row.get("name") or ""): row for row in pending if isinstance(row, dict)}
+        start = by_name.get("start") or {}
+        shares = by_name.get("shares") or {}
+        reasons = dict((planner._fill_debug_entry or {}).get("reasons") or {})
+        option_ids = [str(item.get("id") or "") for item in (shares.get("options") or [])]
+        body = str((extras.get("clarification") or {}).get("confirm_prompt") or "")
+        print(" card prompts:", len(_card_prompts(provider)))
+        print(" start prompt:", start.get("prompt"), "shares prompt:", shares.get("prompt"))
+        print(" shares options:", option_ids, "label:", shares.get("label"))
+        print(" reasons:", reasons)
+        print(" confirm:", body)
+        self.assertEqual(len(_card_prompts(provider)), 1)
+        self.assertEqual(start.get("prompt"), kept)
+        self.assertEqual(
+            [str(item.get("id") or "") for item in (start.get("options") or [])],
+            ["20240101"],
+        )
+        self.assertEqual(shares.get("prompt"), _ESTIMATE_ZH)
+        self.assertEqual(shares.get("error"), "")
+        self.assertNotIn("label", shares)
+        self.assertNotIn("constraint", shares)
+        self.assertEqual(option_ids, ["601398.SH", "000651.SZ"])
+        self.assertEqual((shares.get("open") or {}).get("label"), "其它")
+        self.assertNotIn("shares", reasons)
+        self.assertNotIn("Symbols", body)
+        self.assertNotIn(_CONTRACT, body)
+        self.assertNotIn("Symbols", str(shares.get("prompt") or ""))
+
+    def test_heuristic_withheld_answer_gets_the_same_estimate_question(self) -> None:
+        """无模型的暂扣来自澄清回答里的代码。拒绝题仍是拒因。"""
+
+        print("\n[TestAi04FillCard] 无模型暂扣补估算题")
+        sentence = "做一条等权组合"
+        planner = Planner(build_default_registry(), provider=None, env_facts={})
+        state = ConversationState.empty("s-held")
+        state.start_task(query=sentence)
+        state.task.clarify_history = [
+            {
+                "slots": [
+                    {
+                        "name": "shares",
+                        "prompt": "请给出持仓。",
+                        "answer": _HELD_CODE,
+                        "error": "",
+                        "options": [],
+                    },
+                    {
+                        "name": "start",
+                        "prompt": "开始日",
+                        "answer": _BAD_DAY,
+                        "error": "",
+                        "options": [],
+                    },
+                ]
+            }
+        ]
+        step = planner._make_step(step_id="step_1", skill_name="qt.ai.data.kline", inputs={})
+        _steps, extras = _fill_graph(planner, [step], sentence, state, "")
+        pending = (extras.get("clarification") or {}).get("pending") or []
+        by_name = {str(row.get("name") or ""): row for row in pending if isinstance(row, dict)}
+        shares = by_name.get("shares") or {}
+        start = by_name.get("start") or {}
+        reasons = dict((planner._fill_debug_entry or {}).get("reasons") or {})
+        print(" provider:", planner.provider)
+        print(" shares prompt:", shares.get("prompt"), "options:", shares.get("options"))
+        print(" start prompt:", start.get("prompt"), "start reason:", reasons.get("start"))
+        self.assertIsNone(planner.provider)
+        self.assertEqual(shares.get("prompt"), _ESTIMATE_ZH)
+        self.assertEqual(shares.get("error"), "")
+        self.assertNotIn("label", shares)
+        self.assertEqual(
+            [str(item.get("id") or "") for item in (shares.get("options") or [])],
+            [_HELD_CODE],
+        )
+        self.assertEqual(start.get("prompt"), reasons.get("start"))
+        self.assertNotEqual(start.get("prompt"), _ESTIMATE_ZH)
+        self.assertTrue(str(start.get("prompt") or ""))
+
+        english = "build an equal weight book"
+        quiet = Planner(build_default_registry(), provider=None, env_facts={})
+        other = ConversationState.empty("s-en")
+        other.start_task(query=english)
+        other.task.clarify_history = [
+            {
+                "slots": [
+                    {
+                        "name": "shares",
+                        "prompt": "Holdings",
+                        "answer": _HELD_CODE,
+                        "error": "",
+                        "options": [],
+                    }
+                ]
+            }
+        ]
+        quiet_step = quiet._make_step(step_id="step_1", skill_name="qt.ai.data.kline", inputs={})
+        _quiet_steps, quiet_extras = _fill_graph(quiet, [quiet_step], english, other, "")
+        quiet_pending = (quiet_extras.get("clarification") or {}).get("pending") or []
+        quiet_shares = next(
+            (row for row in quiet_pending if str(row.get("name") or "") == "shares"),
+            {},
+        )
+        print(" english prompt:", quiet_shares.get("prompt"), "open:", quiet_shares.get("open"))
+        self.assertEqual(quiet_shares.get("prompt"), _ESTIMATE_EN)
+        self.assertEqual((quiet_shares.get("open") or {}).get("label"), "Other")

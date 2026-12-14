@@ -477,6 +477,7 @@ class Task:
     intent_history: List[Dict[str, Any]] = field(default_factory=list)
     intent_card_replies: List[Dict[str, Any]] = field(default_factory=list)
     intent_fetched: str = ""
+    fill_outline: str = ""
     plan_id: str = ""
     revision: int = 0
     run_id: str = ""
@@ -560,6 +561,7 @@ class Task:
                 dict(item) for item in (self.intent_card_replies or []) if isinstance(item, dict)
             ],
             "intent_fetched": str(self.intent_fetched or ""),
+            "fill_outline": str(self.fill_outline or ""),
             "plan_id": str(self.plan_id or ""),
             "revision": int(self.revision or 0),
             "run_id": str(self.run_id or ""),
@@ -604,6 +606,7 @@ class Task:
                 dict(item) for item in (raw.get("intent_card_replies") or []) if isinstance(item, dict)
             ],
             intent_fetched=str(raw.get("intent_fetched") or ""),
+            fill_outline=str(raw.get("fill_outline") or ""),
             plan_id=str(raw.get("plan_id") or ""),
             revision=int(raw.get("revision") or 0),
             run_id=str(raw.get("run_id") or ""),

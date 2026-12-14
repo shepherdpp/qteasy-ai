@@ -873,6 +873,16 @@ class QteasyAssistant:
                 clarify_answers=clarify_answers,
                 debug=debug,
             )
+        saved = self._saved_run_result(
+            plan,
+            session,
+            response_style=response_style,
+            persist=persist,
+            keep=keep,
+            explanation_depth=explanation_depth,
+        )
+        if saved is not None:
+            return saved
         failed = self._clarification_failed_result(
             plan,
             session,
@@ -943,6 +953,19 @@ class QteasyAssistant:
             session_id=session_id,
             agent_auto=agent_auto,
         )
+        saved = self._saved_run_result(
+            plan,
+            session,
+            response_style=response_style,
+            persist=persist,
+            keep=keep,
+            explanation_depth=explanation_depth,
+            on_step=on_step,
+            on_step_start=on_step_start,
+            on_progress=on_progress,
+        )
+        if saved is not None:
+            return saved
         failed = self._clarification_failed_result(
             plan,
             session,
@@ -1018,6 +1041,60 @@ class QteasyAssistant:
             and row.get("skill_name")
             and row.get("skill_name") != "qt.ai.system.fallback"
         ]
+
+    def _saved_run_result(
+        self,
+        plan: Any,
+        session: Any,
+        *,
+        response_style: str,
+        persist: str | None,
+        keep: bool,
+        explanation_depth: str,
+        on_step: Any = None,
+        on_step_start: Any = None,
+        on_progress: Any = None,
+    ) -> Dict[str, Any] | AssistantOutput | None:
+        """计划号和 Job 已经对上时，直接返回已审阅计划的执行结果。
+
+        Parameters
+        ----------
+        plan : ToolPlan
+            这一轮组装出的计划。``execute_existing`` 为空就不是这条路。
+        session : ConversationState or None
+            当前会话。用来传会话号。
+        response_style : str
+            调用方已经有的回答风格。
+        persist : str or None
+            调用方已经有的落盘方式。
+        keep : bool
+            调用方已经有的保留标记。
+        explanation_depth : str
+            调用方已经有的解释深度。
+        on_step, on_step_start, on_progress : callable or None
+            ``run`` 已经有的三份回调。``plan`` 不传。
+
+        Returns
+        -------
+        dict or AssistantOutput or None
+            对上时是 ``run_plan`` 的结果。没对上时是 None。
+        """
+
+        matched = str((getattr(plan, "assumptions", None) or {}).get("execute_existing") or "")
+        if not matched:
+            return None
+        sid = str(getattr(session, "session_id", "") or "") if session is not None else ""
+        return self.run_plan(
+            matched,
+            response_style=response_style,
+            persist=persist,
+            keep=keep,
+            explanation_depth=explanation_depth,
+            session_id=sid or None,
+            on_step=on_step,
+            on_step_start=on_step_start,
+            on_progress=on_progress,
+        )
 
     def run_plan(
         self,
@@ -1327,7 +1404,8 @@ class QteasyAssistant:
                 session.task.set_missing([])
                 session.task.mark_done()
             elif clarify_plan or pending or session.task.missing:
-                session.task.status = "clarifying"
+                if session.task.status not in {"done", "cancelled"}:
+                    session.task.status = "clarifying"
             else:
                 session.task.mark_ready()
                 session.task.high_side_effect = plan_has_high_side_effect(plan)
@@ -2490,6 +2568,12 @@ class QteasyAssistant:
         if state.task is None:
             parsed_now = (plan.assumptions or {}).get("parse_record")
             if not isinstance(parsed_now, dict):
+                return
+            confirmed_by = str(parsed_now.get("confirmed_by") or "")
+            if (
+                str(parsed_now.get("relation") or "") == "run"
+                and confirmed_by in {"direct", "candidate", "open_intent", "recovery"}
+            ):
                 return
             state.start_task(query=query)
         answerable = isinstance(clarification, dict) and clarification_needs_answer(clarification)

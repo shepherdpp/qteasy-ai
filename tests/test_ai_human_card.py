@@ -890,7 +890,7 @@ class TestAiHumanCardClarify(unittest.TestCase):
             self.assertNotIn("skipped", str(notices[0].get("text") or "").lower())
 
     def test_withheld_fill_stays_clarifying(self) -> None:
-        """只有暂扣、没有题目时任务留在 clarifying。依赖对不上的空说明仍结束。"""
+        """暂扣补一道估算题，任务留在 clarifying。依赖对不上的空说明仍结束。"""
 
         print("\n[TestAiHumanCardClarify] 暂扣留在 clarifying，空说明仍结束")
         query = "xyzzy unmatched formula 000300.SH"
@@ -910,19 +910,19 @@ class TestAiHumanCardClarify(unittest.TestCase):
             session = asst.session_store.load("s-withheld")
             steps = (payload.get("plan") or {}).get("steps") or []
             pending = session.task.pending_clarification if session.task else None
-            names = []
+            rows = []
             if isinstance(pending, dict):
-                names = [
-                    item.get("name")
-                    for item in (pending.get("pending") or [])
-                    if isinstance(item, dict)
-                ]
+                rows = [item for item in (pending.get("pending") or []) if isinstance(item, dict)]
+            names = [item.get("name") for item in rows]
+            shares_row = next((item for item in rows if item.get("name") == "shares"), {})
             record = ((payload.get("plan") or {}).get("assumptions") or {}).get("fill_record") or {}
             withheld = record.get("withheld") or {}
             print(" status:", session.task.status, "skills:", [step.get("skill_name") for step in steps])
-            print(" pending:", names, "withheld:", list(withheld))
+            print(" pending:", names, "prompt:", shares_row.get("prompt"), "withheld:", list(withheld))
             self.assertEqual(steps[0].get("skill_name"), "qt.ai.system.fallback")
-            self.assertEqual(names, [])
+            self.assertEqual(names, ["shares"])
+            self.assertEqual(shares_row.get("prompt"), "This is a pending estimate.")
+            self.assertNotIn("label", shares_row)
             self.assertIn("shares", withheld)
             self.assertEqual(session.task.status, "clarifying")
 

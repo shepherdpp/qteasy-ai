@@ -1954,6 +1954,70 @@ def _model_clarification(
     return _parse_card_questions(raw, rejected, withheld=held) or []
 
 
+def _estimate_options(value: Any) -> List[Dict[str, str]]:
+    """暂扣值的原样选项。带代码的项用代码做 id，提及没有就用代码。"""
+
+    if isinstance(value, list):
+        options: List[Dict[str, str]] = []
+        for item in value:
+            if isinstance(item, dict) and str(item.get("code") or "").strip():
+                code = str(item.get("code") or "").strip()
+                label = str(item.get("mention") or "").strip() or code
+                options.append({"id": code, "label": label})
+                continue
+            text = str(item)
+            options.append({"id": text, "label": text})
+        return options
+    text = str(value)
+    return [{"id": text, "label": text}]
+
+
+def _pending_estimate_rows(
+    sentence: str,
+    withheld: Optional[Mapping[str, Any]],
+    rows: Sequence[Dict[str, Any]],
+    rejected: Mapping[str, str],
+) -> List[Dict[str, Any]]:
+    """还没有题、也不在拒绝里的暂扣槽，各补一条不调用模型的估算题。
+
+    Parameters
+    ----------
+    sentence : str
+        办事原文。含汉字时题干用中文，开放输入沿用同一条规则。
+    withheld : mapping or None
+        质检暂扣。空时不补。
+    rows : sequence of dict
+        这一次已经写出的题。
+    rejected : mapping
+        已经有拒因的槽。这些槽不补估算题。
+
+    Returns
+    -------
+    list of dict
+        只有题干、选项、开放输入和空的 error。
+    """
+
+    held = withheld if isinstance(withheld, Mapping) else {}
+    covered = {str(row.get("name") or "") for row in rows if isinstance(row, dict)}
+    prompt = "这是待确认的估算。" if _CJK.search(str(sentence or "")) else "This is a pending estimate."
+    extra: List[Dict[str, Any]] = []
+    for name, item in held.items():
+        slot = str(name or "")
+        if not slot or slot in covered or slot in rejected:
+            continue
+        value = item.get("value") if isinstance(item, dict) else item
+        extra.append(
+            {
+                "name": slot,
+                "prompt": prompt,
+                "options": _estimate_options(value),
+                "open": _open_label(sentence),
+                "error": "",
+            }
+        )
+    return extra
+
+
 def _author_clarification(
     planner: Any,
     projected: Sequence[Dict[str, Any]],
@@ -1964,7 +2028,7 @@ def _author_clarification(
     outline: str = "",
     withheld: Optional[Mapping[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """有拒绝或暂扣才出卡。没有模型时只在有拒绝时出弱智卡。不写槽。"""
+    """有拒绝或暂扣才出卡。模型没写到的暂扣，以及无模型的暂扣，补一条估算题。不写槽。"""
 
     debug = getattr(planner, "_fill_debug_entry", None)
     if not isinstance(debug, dict):
@@ -1972,20 +2036,23 @@ def _author_clarification(
         planner._fill_debug_entry = debug
     provider = getattr(planner, "provider", None)
     if provider is None:
-        if not rejected:
-            return []
-        debug["dumb_card"] = True
-        return _dumb_rows(projected, rejected, sentence)
-    return _model_clarification(
-        planner,
-        projected,
-        sentence,
-        history,
-        accepted,
-        rejected,
-        outline=outline,
-        withheld=withheld,
-    )
+        if rejected:
+            debug["dumb_card"] = True
+            rows = _dumb_rows(projected, rejected, sentence)
+        else:
+            rows = []
+    else:
+        rows = _model_clarification(
+            planner,
+            projected,
+            sentence,
+            history,
+            accepted,
+            rejected,
+            outline=outline,
+            withheld=withheld,
+        )
+    return rows + _pending_estimate_rows(sentence, withheld, rows, rejected)
 
 
 def _remember_fill_record(
@@ -2231,7 +2298,10 @@ def _fill_graph(
         )
         if getattr(planner, "provider", None) is None:
             seen = {str(item.get("name") or "") + ":" + str(item.get("index") or "") for item in pending}
+            named = {str(item.get("name") or "") for item in pending}
             for row in item_rows:
+                if str(row.get("name") or "") in named:
+                    continue
                 key = str(row.get("name") or "") + ":" + str(row.get("index") or "")
                 if key not in seen:
                     pending.append(row)

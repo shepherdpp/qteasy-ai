@@ -297,15 +297,22 @@ class TestAiOpenWorkflow(unittest.TestCase):
             },
         )
         clar = (plan.assumptions or {}).get("clarification") or {}
-        pending = [str(item.get("name") or "") for item in (clar.get("pending") or []) if isinstance(item, dict)]
+        rows = [item for item in (clar.get("pending") or []) if isinstance(item, dict)]
+        pending = [str(item.get("name") or "") for item in rows]
+        by_name = {str(item.get("name") or ""): item for item in rows}
+        return_row = by_name.get("return_htype") or {}
+        shares_row = by_name.get("shares") or {}
         accepted = (plan.assumptions or {}).get("accepted_steps") or []
         written = (accepted[0].get("inputs") or {}) if accepted else {}
         print(" skills:", [step.skill_name for step in plan.steps])
         print(" pending:", pending)
+        print(" return error:", return_row.get("error"), "shares prompt:", shares_row.get("prompt"))
         print(" accepted:", written)
         self.assertEqual(plan.steps[0].skill_name, "qt.ai.system.fallback")
-        self.assertEqual(pending, ["factor_htype", "return_htype"])
-        self.assertIn("close, volume", str((clar.get("pending") or [{}])[-1].get("error") or ""))
+        self.assertEqual(pending, ["factor_htype", "return_htype", "shares"])
+        self.assertIn("close, volume", str(return_row.get("error") or ""))
+        self.assertEqual(shares_row.get("prompt"), "This is a pending estimate.")
+        self.assertNotIn("label", shares_row)
         self.assertNotEqual(written.get("factor_htype"), "close")
         self.assertNotEqual(written.get("return_htype"), "volume")
 
@@ -352,13 +359,21 @@ class TestAiOpenWorkflow(unittest.TestCase):
             },
         )
         clar = (plan.assumptions or {}).get("clarification") or {}
-        pending = [str(item.get("name") or "") for item in (clar.get("pending") or []) if isinstance(item, dict)]
+        rows = [item for item in (clar.get("pending") or []) if isinstance(item, dict)]
+        pending = [str(item.get("name") or "") for item in rows]
+        by_name = {str(item.get("name") or ""): item for item in rows}
+        return_row = by_name.get("return_htype") or {}
+        shares_row = by_name.get("shares") or {}
         print(" pending:", pending)
-        print(" error:", (clar.get("pending") or [{}])[0].get("error") if clar.get("pending") else None)
+        print(" error:", return_row.get("error"), "shares prompt:", shares_row.get("prompt"))
         accepted = (plan.assumptions or {}).get("accepted_steps") or []
         written = (accepted[0].get("inputs") or {}) if accepted else {}
         print(" accepted:", written)
-        self.assertEqual(pending, ["return_htype"])
+        self.assertEqual(pending, ["return_htype", "shares"])
+        self.assertIn("must differ", str(return_row.get("error") or ""))
+        self.assertIn("close", str(return_row.get("error") or ""))
+        self.assertEqual(shares_row.get("prompt"), "This is a pending estimate.")
+        self.assertNotIn("label", shares_row)
         self.assertEqual(written.get("factor_htype"), "close")
         self.assertNotEqual(written.get("return_htype"), "close")
         unknown = accept_slot_value({"name": "x", "type": "string"}, "close", "close")

@@ -123,6 +123,32 @@ def _seed(assistant: QteasyAssistant, sid: str, *, plan_id: str, status: str) ->
     assistant.session_store.save(state)
 
 
+def _plan_ready_text(assistant: QteasyAssistant, sid: str, plan_id: str) -> str:
+    """这一计划号上计划就绪卡的正文。"""
+
+    state = assistant.session_store.load(sid)
+    for item in reversed(state.messages or []):
+        if not isinstance(item, dict) or item.get("kind") != "plan_ready":
+            continue
+        payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+        if str(payload.get("plan_id") or "") == plan_id:
+            return str(item.get("text") or "")
+    return ""
+
+
+def _saved_skills(assistant: QteasyAssistant, plan_id: str) -> List[str]:
+    """runs 里这份计划的技能名。"""
+
+    payload = assistant.memory_store.find_run_by_plan_id(plan_id)
+    plan = payload.get("plan") if isinstance(payload, dict) else {}
+    steps = plan.get("steps") if isinstance(plan, dict) else []
+    return [
+        str(step.get("skill_name") or "")
+        for step in (steps or [])
+        if isinstance(step, dict) and step.get("skill_name")
+    ]
+
+
 class TestAi04ParseOnce(unittest.TestCase):
     """一句只解析一次，确认之后才改图。"""
 
@@ -263,50 +289,125 @@ class TestAi04ParseOnce(unittest.TestCase):
             self.assertEqual(task.plan_id, "plan_keep")
             self.assertNotEqual(task.status, "cancelled")
 
-    def test_run_does_not_execute_and_missing_plan_becomes_new(self) -> None:
-        """运行不执行。计划不在就改成 new，询问还在。"""
+    def test_run_executes_only_when_plan_and_job_match(self) -> None:
+        """计划号和 Job 都对上才执行。对不上停在意图卡，不新建计划号。"""
 
-        print("\n[TestAi04ParseOnce] 运行不执行，计划不在改接新建")
+        print("\n[TestAi04ParseOnce] 对得上的运行才执行")
+        listing = "list built-in strategies"
         with tempfile.TemporaryDirectory() as temp_dir:
             assistant = _assistant(temp_dir, None)
-            called = {"run_plan": 0}
-
-            def _run_plan(*args: Any, **kwargs: Any) -> Any:
-                called["run_plan"] += 1
-                raise AssertionError("run_plan")
-
-            assistant.run_plan = _run_plan  # type: ignore[method-assign]
             _seed(assistant, "s-run", plan_id="plan_keep", status="ready")
             parked = assistant.run("运行上述计划", response_style="raw", session_id="s-run")
             parked_plan = _plan(parked)
-            print(" no-model card:", _card(parked_plan).get("intent_authored"), "run_plan:", called["run_plan"])
-            print(" execution:", (parked.get("execution") or {}).get("status"))
+            print(
+                " no-model card:",
+                _card(parked_plan).get("intent_authored"),
+                "execution:",
+                (parked.get("execution") or {}).get("status"),
+            )
             self.assertTrue(_card(parked_plan).get("intent_authored"))
-            self.assertEqual(called["run_plan"], 0)
             self.assertEqual((parked.get("execution") or {}).get("status"), "dry_run")
             self.assertEqual(assistant.session_store.load("s-run").task.plan_id, "plan_keep")
 
-            assistant.apply_provider(FakeLLMProvider(replies=[
-                _protocol(job="data.summary", intent_text="summary", task="看摘要", relation="run"),
-                "{}",
-            ]))
-            kept = assistant.run("看摘要", response_style="raw", session_id="s-run")
-            kept_plan = _plan(kept)
-            print(
-                " run kept:",
-                kept_plan.get("plan_id"),
-                _record(kept_plan).get("relation"),
-                (kept.get("execution") or {}).get("status"),
-            )
-            self.assertEqual(kept_plan.get("plan_id"), "plan_keep")
-            self.assertEqual(_record(kept_plan).get("relation"), "run")
-            self.assertTrue(_record(kept_plan).get("executable"))
-            self.assertEqual((kept.get("execution") or {}).get("status"), "dry_run")
-            self.assertEqual(called["run_plan"], 0)
+            spoken = assistant.plan("请运行上面的计划", response_style="raw", session_id="s-run")
+            spoken_plan = _plan(spoken)
+            print(" spoken card:", _card(spoken_plan).get("intent_authored"))
+            self.assertTrue(_card(spoken_plan).get("intent_authored"))
+            self.assertEqual((spoken.get("execution") or {}).get("status"), "dry_run")
+            self.assertEqual(assistant.session_store.load("s-run").task.plan_id, "plan_keep")
 
-            assistant.session_store.load("s-run")
-            state = assistant.session_store.load("s-gone")
-            assistant.session_store.save(state)
+            created = _protocol(
+                job="strategy.meta",
+                intent_text="list strategies",
+                task=listing,
+                relation="new",
+            )
+            assistant.apply_provider(FakeLLMProvider(replies=[created]))
+            ready = assistant.plan(listing, response_style="raw", session_id="s-exec-plan")
+            ready_plan = _plan(ready)
+            plan_id = str(ready_plan.get("plan_id") or "")
+            ready_task = assistant.session_store.load("s-exec-plan").task
+            ready_text = _plan_ready_text(assistant, "s-exec-plan", plan_id)
+            saved_steps = _saved_skills(assistant, plan_id)
+            print(" ready:", plan_id, ready_task.job, saved_steps, ready_text)
+            self.assertEqual(ready_task.job, "strategy.meta")
+            self.assertEqual(saved_steps, ["qt.ai.strategy_meta.list"])
+            self.assertTrue(ready_text)
+
+            run_sentence = "运行上述计划"
+            assistant.apply_provider(FakeLLMProvider(replies=[
+                _protocol(
+                    job="strategy.meta",
+                    intent_text="run the list",
+                    task=run_sentence,
+                    relation="run",
+                    plan_id=plan_id,
+                ),
+            ]))
+            prompts_before = len(assistant.planner.provider.prompts)
+            executed = assistant.plan(run_sentence, response_style="raw", session_id="s-exec-plan")
+            later_prompts = assistant.planner.provider.prompts[prompts_before:]
+            parse_chats = [text for text in later_prompts if "User sentence:" in text]
+            fill_chats = [text for text in later_prompts if text.startswith("Slot protocol.")]
+            notices = [
+                str(item.get("text") or "")
+                for item in assistant.session_store.load("s-exec-plan").messages
+                if isinstance(item, dict) and item.get("kind") == "mode_notice"
+            ]
+            print(
+                " plan() run:",
+                (executed.get("execution") or {}).get("status"),
+                _saved_skills(assistant, plan_id),
+                "parse:",
+                len(parse_chats),
+                "fill:",
+                len(fill_chats),
+            )
+            self.assertEqual((executed.get("execution") or {}).get("status"), "success")
+            self.assertEqual(_saved_skills(assistant, plan_id), ["qt.ai.strategy_meta.list"])
+            self.assertEqual(str((_plan(executed).get("plan_id") or plan_id)), plan_id)
+            self.assertEqual(len(parse_chats), 1)
+            self.assertEqual(fill_chats, [])
+            self.assertEqual(_plan_ready_text(assistant, "s-exec-plan", plan_id), ready_text)
+            self.assertNotIn(f"Plan {plan_id} was updated.", notices)
+
+            assistant.apply_provider(FakeLLMProvider(replies=[created]))
+            other = assistant.plan(listing, response_style="raw", session_id="s-exec-run")
+            other_id = str(_plan(other).get("plan_id") or "")
+            assistant.apply_provider(FakeLLMProvider(replies=[
+                _protocol(
+                    job="strategy.meta",
+                    intent_text="run the list",
+                    task=run_sentence,
+                    relation="run",
+                    plan_id=other_id,
+                ),
+            ]))
+            via_run = assistant.run(run_sentence, response_style="raw", session_id="s-exec-run")
+            print(" run() status:", (via_run.get("execution") or {}).get("status"), other_id)
+            self.assertEqual((via_run.get("execution") or {}).get("status"), "success")
+            self.assertEqual(_saved_skills(assistant, other_id), ["qt.ai.strategy_meta.list"])
+
+            assistant.apply_provider(FakeLLMProvider(replies=[
+                _protocol(job="data.summary", intent_text="summary", task="看摘要", relation="run", plan_id="plan_keep"),
+            ]))
+            _seed(assistant, "s-mismatch", plan_id="plan_keep", status="ready")
+            mismatched = assistant.plan("看摘要", response_style="raw", session_id="s-mismatch")
+            mismatched_plan = _plan(mismatched)
+            mismatch_task = assistant.session_store.load("s-mismatch").task
+            print(
+                " mismatch:",
+                _card(mismatched_plan).get("intent_authored"),
+                _record(mismatched_plan).get("relation"),
+                mismatch_task.plan_id,
+                mismatch_task.status,
+            )
+            self.assertTrue(_card(mismatched_plan).get("intent_authored"))
+            self.assertEqual(_record(mismatched_plan).get("relation"), "run")
+            self.assertEqual(mismatch_task.plan_id, "plan_keep")
+            self.assertEqual(mismatch_task.status, "clarifying")
+            self.assertEqual((mismatched.get("execution") or {}).get("status"), "dry_run")
+
             assistant.apply_provider(FakeLLMProvider(replies=[
                 _protocol(
                     job="data.summary",
@@ -315,24 +416,44 @@ class TestAi04ParseOnce(unittest.TestCase):
                     questions=["ASK-BIT"],
                     relation="run",
                 ),
-                "{}",
             ]))
-            made = assistant.run("看摘要 ASK-BIT", response_style="raw", session_id="s-gone")
-            made_plan = _plan(made)
+            missing = assistant.plan("看摘要 ASK-BIT", response_style="raw", session_id="s-gone")
+            missing_plan = _plan(missing)
+            gone = assistant.session_store.load("s-gone")
             print(
-                " run missing:",
-                made_plan.get("plan_id"),
-                _record(made_plan).get("relation"),
-                _record(made_plan).get("questions"),
-                (made.get("execution") or {}).get("status"),
+                " no task:",
+                _card(missing_plan).get("intent_authored"),
+                _record(missing_plan).get("relation"),
+                _record(missing_plan).get("questions"),
+                missing_plan.get("plan_id"),
+                None if gone.task is None else gone.task.plan_id,
             )
-            self.assertEqual(_record(made_plan).get("relation"), "new")
-            self.assertTrue(str(made_plan.get("plan_id") or ""))
-            self.assertNotEqual(made_plan.get("plan_id"), "plan_keep")
-            self.assertEqual(_record(made_plan).get("questions"), ["ASK-BIT"])
-            self.assertTrue(_record(made_plan).get("executable"))
-            self.assertEqual((made.get("execution") or {}).get("status"), "dry_run")
-            self.assertEqual(called["run_plan"], 0)
+            self.assertTrue(_card(missing_plan).get("intent_authored"))
+            self.assertEqual(_record(missing_plan).get("relation"), "run")
+            self.assertEqual(_record(missing_plan).get("questions"), ["ASK-BIT"])
+            self.assertFalse(str(missing_plan.get("plan_id") or ""))
+            self.assertIsNone(gone.task)
+            self.assertEqual((missing.get("execution") or {}).get("status"), "dry_run")
+
+            assistant.apply_provider(FakeLLMProvider(replies=[
+                _protocol(
+                    job="research.hold_compare",
+                    intent_text="run done",
+                    task=run_sentence,
+                    relation="run",
+                    plan_id="plan_done",
+                ),
+            ]))
+            _seed(assistant, "s-done", plan_id="plan_done", status="done")
+            finished = assistant.plan(run_sentence, response_style="raw", session_id="s-done")
+            finished_plan = _plan(finished)
+            done_task = assistant.session_store.load("s-done").task
+            print(" done:", _card(finished_plan).get("intent_authored"), done_task.status, done_task.plan_id)
+            self.assertTrue(_card(finished_plan).get("intent_authored"))
+            self.assertEqual(_record(finished_plan).get("relation"), "run")
+            self.assertEqual(done_task.status, "done")
+            self.assertEqual(done_task.plan_id, "plan_done")
+            self.assertEqual((finished.get("execution") or {}).get("status"), "dry_run")
 
     def test_intent_card_and_recover_card_are_different_clicks(self) -> None:
         """意图卡沿用 relation。恢复卡先改成 new。组图失败不回模型确认原句。"""
