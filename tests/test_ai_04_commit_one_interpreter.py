@@ -99,7 +99,7 @@ class TestAi04CommitOneInterpreter(unittest.TestCase):
                     replies=[
                         json.dumps({"task": sentence, "question": ""}, ensure_ascii=False),
                         json.dumps({"job": "research.hold_compare"}, ensure_ascii=False),
-                        json.dumps({"start": "20250101", "end": "20261010"}, ensure_ascii=False),
+                        json.dumps({"start": "20240231", "end": "20240231"}, ensure_ascii=False),
                         json.dumps({
                             "questions": [
                                 {

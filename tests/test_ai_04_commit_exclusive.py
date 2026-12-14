@@ -125,7 +125,12 @@ class TestAi04CommitExclusive(unittest.TestCase):
             query,
             [
                 json.dumps({"job": "research.hold_compare"}),
-                json.dumps({"freq": "d", "shares": "600519.SH,000858.SZ", "mode": "equal"}),
+                json.dumps({
+                    "freq": "d",
+                    "shares": "600519.SH,000858.SZ",
+                    "mode": "equal",
+                    "confidence": {"freq": "confirmed", "shares": "confirmed"},
+                }),
             ],
         )
         prompts = provider.prompts if provider is not None else []
@@ -219,10 +224,11 @@ class TestAi04CommitExclusive(unittest.TestCase):
         modeled_holdings = _snap_inputs(modeled, "qt.ai.hp.portfolio").get("holdings")
         modeled_blob = _blob(modeled)
         print(" 协议代码用户没写，保持 pending:", modeled_holdings, modeled_blob)
+        withheld = ((modeled.assumptions or {}).get("fill_record") or {}).get("withheld") or {}
         self.assertFalse(modeled_holdings)
-        self.assertIn("600519.SH", modeled_blob)
-        self.assertIn("pending", modeled_blob)
-        self.assertNotIn('"status": "confirmed"', modeled_blob)
+        self.assertNotIn("600519.SH", json.dumps([dict(step.inputs or {}) for step in modeled.steps], ensure_ascii=False))
+        self.assertIn("600519.SH", json.dumps(withheld.get("shares"), ensure_ascii=False))
+        self.assertNotIn('"status": "confirmed"', json.dumps(withheld.get("shares"), ensure_ascii=False))
         self.assertFalse(_executable(modeled))
         self.assertTrue(any("Slot protocol" in item for item in provider.prompts))
 

@@ -426,7 +426,7 @@ class TestAi04DateCardAnswers(unittest.TestCase):
                 replies=[
                     json.dumps({"task": sentence, "question": ""}, ensure_ascii=False),
                     json.dumps({"job": "research.hold_compare"}, ensure_ascii=False),
-                    json.dumps({"start": "20250101", "end": "20261010"}, ensure_ascii=False),
+                    json.dumps({"start": "20240231", "end": "20240231"}, ensure_ascii=False),
                     _date_card(),
                 ]
             )
@@ -530,11 +530,15 @@ class TestAi04DateCardAnswers(unittest.TestCase):
             self.assertIn("20251340", str(pending[0].get("error") or ""))
 
     def test_model_reads_the_card_text(self) -> None:
-        """填槽协议能看见卡片原文。已回答的日期用原文质检，不改成协议里的另一个八位。"""
+        """填槽协议能看见卡片原文。协议另交的八位标 pending 时留在暂扣，不写进步骤。"""
 
         print("\n[TestAi04DateCard] 卡片原文不被协议改写")
         provider = FakeLLMProvider(
-            replies=[json.dumps({"start": "20250405", "end": "20261110"})]
+            replies=[json.dumps({
+                "start": "20250405",
+                "end": "20261110",
+                "confidence": {"start": "pending", "end": "confirmed"},
+            })]
         )
         with tempfile.TemporaryDirectory() as temp_dir:
             assistant = QteasyAssistant(
@@ -550,23 +554,29 @@ class TestAi04DateCardAnswers(unittest.TestCase):
                 answers=["2025年4月5日", "2026-11-10"],
             )
             plan = _raw_plan(second)
-            kline = _raw_inputs(plan, "qt.ai.data.kline")
-            portfolio = _raw_inputs(plan, "qt.ai.hp.portfolio")
+            accepted_rows = (plan.get("assumptions") or {}).get("accepted_steps") or []
+            kline = next(
+                (row.get("inputs") or {} for row in accepted_rows if row.get("skill_name") == "qt.ai.data.kline"),
+                {},
+            )
             pending = _raw_pending(plan)
             skills = [step.get("skill_name") for step in plan.get("steps") or []]
             prompt = provider.prompts[0] if provider.prompts else ""
+            withheld = ((plan.get("assumptions") or {}).get("fill_record") or {}).get("withheld") or {}
             print(" prompts:", len(provider.prompts))
             print(" prompt:", prompt)
             print(" written:", kline.get("start"), kline.get("end"))
+            print(" withheld start:", withheld.get("start"))
             print(" pending:", [(item.get("name"), item.get("error")) for item in pending])
             print(" skills:", skills)
-            print(" holdings:", [item.get("code") for item in (portfolio.get("holdings") or [])])
+            print(" shares:", [item.get("code") for item in (kline.get("shares") or []) if isinstance(item, dict)])
             self.assertIn("2025年4月5日", prompt)
             self.assertIn("600519", prompt)
             self.assertNotIn("Parse these clarification answers", prompt)
             self.assertIn(kline.get("start"), (None, ""))
             self.assertEqual(kline.get("end"), "20261110")
-            self.assertNotIn("20250405", json.dumps(plan, ensure_ascii=False))
+            self.assertIn("20250405", json.dumps(withheld.get("start"), ensure_ascii=False))
+            self.assertNotIn("20250405", json.dumps(kline, ensure_ascii=False))
             self.assertIn("qt.ai.system.fallback", skills)
             self.assertEqual(
                 [item.get("code") for item in (kline.get("shares") or []) if isinstance(item, dict)],
@@ -577,7 +587,10 @@ class TestAi04DateCardAnswers(unittest.TestCase):
         """协议没交开始日时，不从卡片原文补写 20250405。"""
 
         print("\n[TestAi04DateCard] 协议只交结束日")
-        provider = FakeLLMProvider(replies=[json.dumps({"end": "20261110"})])
+        provider = FakeLLMProvider(replies=[json.dumps({
+            "end": "20261110",
+            "confidence": {"end": "confirmed"},
+        })])
         with tempfile.TemporaryDirectory() as temp_dir:
             assistant = QteasyAssistant(
                 registry=build_default_registry(),

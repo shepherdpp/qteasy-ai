@@ -102,7 +102,7 @@ class TestAiUnresolvedRecovery(unittest.TestCase):
         fake = FakeLLMProvider(
             replies=[
                 json.dumps({"steps": _STEPS}),
-                json.dumps({"shares": "000300.SH"}),
+                json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
             ]
         )
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(
@@ -163,7 +163,7 @@ class TestAiUnresolvedRecovery(unittest.TestCase):
             replies=[
                 "not-a-protocol",
                 json.dumps({"steps": _STEPS}),
-                json.dumps({"shares": "000300.SH"}),
+                json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
                 decoy,
             ]
         )
@@ -347,7 +347,7 @@ class TestAiUnresolvedRecovery(unittest.TestCase):
             replies=[
                 "not-a-protocol",
                 json.dumps({"steps": _STEPS}),
-                json.dumps({"shares": "000300.SH"}),
+                json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
                 _job({"job": "data.summary"}),
             ]
         )
@@ -449,7 +449,12 @@ class TestAiUnresolvedRecovery(unittest.TestCase):
             replies=[
                 "not-a-protocol",
                 json.dumps({"steps": rough}),
-                json.dumps({"shares": "000300.SH", "freq": "d", "asset_type": "IDX"}),
+                json.dumps({
+                    "shares": "000300.SH",
+                    "freq": "d",
+                    "asset_type": "IDX",
+                    "confidence": {"shares": "confirmed", "freq": "confirmed", "asset_type": "confirmed"},
+                }),
                 json.dumps({
                     "questions": [
                         {
@@ -492,7 +497,7 @@ class TestAiUnresolvedRecovery(unittest.TestCase):
             self.assertFalse(str(held.task.job or ""))
             catalogs = [text for text in fake.prompts if text.startswith("Official jobs:")]
             fake.replies.extend([
-                json.dumps({"htype_names": "close"}),
+                json.dumps({"htype_names": "close", "confidence": {"htype_names": "confirmed"}}),
                 "polish placeholder",
                 "polish placeholder",
                 "polish placeholder",

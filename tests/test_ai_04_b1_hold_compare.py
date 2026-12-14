@@ -389,6 +389,7 @@ class TestAi04B1HoldCompare(unittest.TestCase):
                         "htypes": "close",
                         "layout": "auto",
                         "rows": 5,
+                        "confidence": {"asset_type": "confirmed"},
                     },
                     ensure_ascii=False,
                 ),
@@ -402,12 +403,17 @@ class TestAi04B1HoldCompare(unittest.TestCase):
             },
             ensure_ascii=False,
         )
+        withheld = ((canned.assumptions or {}).get("fill_record") or {}).get("withheld") or {}
+        live = json.dumps([dict(step.inputs or {}) for step in canned.steps], ensure_ascii=False)
         print(" canned skills:", _skills(canned))
         print(" canned inputs:", blob)
-        self.assertIn("000001.SZ", blob)
-        self.assertIn("000300.SH", blob)
-        self.assertIn('"status": "pending"', blob)
-        self.assertNotIn('"status": "confirmed"', blob)
+        print(" withheld:", withheld)
+        self.assertEqual(canned.steps[0].skill_name, "qt.ai.system.fallback")
+        self.assertIn("shares", withheld)
+        self.assertIn("000001.SZ", json.dumps(withheld.get("shares"), ensure_ascii=False))
+        self.assertIn("000300.SH", json.dumps(withheld.get("shares"), ensure_ascii=False))
+        self.assertNotIn("000001.SZ", live)
+        self.assertNotIn("000300.SH", live)
         self.assertIn('"asset_type": "E"', blob)
         self.assertNotIn("supported_skill", blob)
         self.assertNotIn('"page"', blob)
@@ -561,7 +567,10 @@ class TestAi04B1HoldCompare(unittest.TestCase):
                 "depends_on": ["step_2"],
             },
         ]
-        protocol = {"shares": "000001.SZ,000002.SZ"}
+        protocol = {
+            "shares": "000001.SZ,000002.SZ",
+            "confidence": {"shares": "confirmed"},
+        }
         fake = FakeLLMProvider(
             replies=[
                 json.dumps({"steps": opened}, ensure_ascii=False),

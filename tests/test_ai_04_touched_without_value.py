@@ -6,7 +6,7 @@
 # Created: 2026-11-20
 # Desc:
 # 有模型的修改句只信协议：补出的日期不写入，null 出日期卡，
-# 持有多一项且没有代码时只问这项。
+# 持有多一项且没有代码时计划不可确认，不为这项补固定题。
 # ======================================
 
 import inspect
@@ -93,7 +93,7 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
     """点到了却没有合法值。只走固定协议。"""
 
     def test_source_must_name_the_date(self) -> None:
-        """原文收不成的八位不写入。已写下的八位、年月日和到某年仍收下。"""
+        """日历合法的八位就通过合法性。原文里没有这八位不再拒成不是日期。"""
 
         print("\n[TestAi04TouchedWithoutValue] 日期质检")
         invented = accept_yyyymmdd("20240507", "20250101", _PAST)
@@ -103,23 +103,40 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
         end_only = accept_yyyymmdd("20231231", "20251231", "到 2023 年")
         not_start = accept_yyyymmdd("20230101", "20250101", "到 2023 年")
         already = accept_yyyymmdd("20250101", "20250101", "20250101")
+        illegal = accept_yyyymmdd("20240231", "20250101", "20240231")
         print(" invented:", invented, "written:", written, "dashed:", dashed)
         print(" example day:", example_day, "end only:", end_only, "not start:", not_start)
-        print(" already written:", already)
-        self.assertIsNone(invented)
+        print(" already written:", already, "illegal:", illegal)
+        self.assertEqual(invented, "20240507")
         self.assertEqual(written, "20250405")
         self.assertEqual(dashed, "20261110")
         self.assertEqual(example_day, "20250101")
         self.assertEqual(end_only, "20231231")
-        self.assertIsNone(not_start)
+        self.assertEqual(not_start, "20230101")
         self.assertEqual(already, "20250101")
+        self.assertIsNone(illegal)
 
     def test_invented_dates_are_not_written(self) -> None:
-        """协议补出的起止（句子里没有）不落在步骤上，也不写回内核窗口；已写的代码仍保留在快照。"""
+        """协议没标确认度的八位是待确认：不写入，也不拒成非法日期。"""
 
         print("\n[TestAi04TouchedWithoutValue] 补出的日期")
         sentence = _PAST
         payload = {"start": "20240507", "end": "20260507"}
+        parsed = json.dumps(
+            {
+                "job": "research.hold_compare",
+                "intent_text": sentence,
+                "clarification_text": "",
+                "open_intent": "",
+                "task": sentence,
+                "questions": [],
+                "candidates": [],
+                "relation": "revise",
+                "plan_id": "",
+                "fetch": "",
+            },
+            ensure_ascii=False,
+        )
         with tempfile.TemporaryDirectory() as temp_dir:
             assistant = _assistant(temp_dir)
             first = assistant.plan(_READY, response_style="raw", session_id="s-invented")
@@ -134,27 +151,34 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
             self.assertEqual([item.get("code") for item in holdings], ["600519.SH", "000858.SZ"])
             self.assertEqual(kline.get("start"), window["start"])
             self.assertEqual(kline.get("end"), window["end"])
-            provider = FakeLLMProvider(replies=_replies(sentence, payload))
+            provider = FakeLLMProvider(replies=[parsed, json.dumps(payload, ensure_ascii=False)])
             assistant.apply_provider(provider)
-            second = assistant.plan(sentence, response_style="raw", session_id="s-invented")
+            second = assistant.plan(sentence, response_style="raw", session_id="s-invented", debug=True)
             plan = _plan(second)
-            revised = _inputs(plan, "qt.ai.data.kline")
-            pending = _pending(plan)
-            fill = _fill_prompt(provider)
-            print(" prompts:", len(provider.prompts))
-            print(" fill:", fill)
-            print(" dates:", revised.get("start"), revised.get("end"))
-            print(" confirmable:", _confirmable(plan))
-            print(" pending:", [(item.get("name"), item.get("prompt")) for item in pending])
-            self.assertIn(sentence, fill)
-            self.assertIn("Task sentence: the original request. It does not change.\n" + _READY, fill)
-            self.assertIn("Revision: the change in this turn, when present.\n" + sentence, fill)
-            self.assertNotIn(revised.get("start"), ("20240507", window["start"]))
-            self.assertNotIn(revised.get("end"), ("20260507", window["end"]))
-            self.assertIn(revised.get("start"), (None, ""))
-            self.assertIn(revised.get("end"), (None, ""))
-            self.assertFalse(_confirmable(plan))
-            self.assertEqual([item.get("name") for item in pending], [])
+            record = (plan.get("assumptions") or {}).get("fill_record") or {}
+            withheld = record.get("withheld") or {}
+            accepted_names = [
+                str(item.get("name") or "")
+                for item in (record.get("slots") or [])
+                if isinstance(item, dict)
+            ]
+            reasons = {}
+            for row in (plan.get("planner_trace") or {}).get("fill_debug") or []:
+                if isinstance(row, dict) and isinstance(row.get("reasons"), dict):
+                    reasons.update(row["reasons"])
+            skills = [str(step.get("skill_name") or "") for step in (plan.get("steps") or [])]
+            print(" withheld:", withheld)
+            print(" accepted:", accepted_names, "reasons:", reasons, "skills:", skills)
+            self.assertIn("start", withheld)
+            self.assertIn("end", withheld)
+            self.assertNotIn("start", accepted_names)
+            self.assertNotIn("end", accepted_names)
+            self.assertNotIn("start", reasons)
+            self.assertNotIn("end", reasons)
+            self.assertEqual(skills, ["qt.ai.system.fallback"])
+            blob = json.dumps(plan.get("steps") or [], ensure_ascii=False)
+            self.assertNotIn("20240507", blob)
+            self.assertNotIn("20260507", blob)
 
     def test_null_dates_ask_and_keep_kernel_off_the_steps(self) -> None:
         """协议对起止交回 null：没点到，质检写入内核窗口，不出日期卡。"""
@@ -165,7 +189,22 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             assistant = _assistant(temp_dir)
             assistant.plan(_READY, response_style="raw", session_id="s-null")
-            provider = FakeLLMProvider(replies=_replies(sentence, payload))
+            parsed = json.dumps(
+                {
+                    "job": "research.hold_compare",
+                    "intent_text": sentence,
+                    "clarification_text": "",
+                    "open_intent": "",
+                    "task": sentence,
+                    "questions": [],
+                    "candidates": [],
+                    "relation": "revise",
+                    "plan_id": "",
+                    "fetch": "",
+                },
+                ensure_ascii=False,
+            )
+            provider = FakeLLMProvider(replies=[parsed, json.dumps(payload, ensure_ascii=False)])
             assistant.apply_provider(provider)
             second = assistant.plan(sentence, response_style="raw", session_id="s-null")
             plan = _plan(second)
@@ -191,7 +230,7 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
             self.assertEqual([item.get("name") for item in pending], [])
 
     def test_extra_holding_without_code_is_the_only_question(self) -> None:
-        """原来两项仍已确认。多出来的、只写了裸 000001（没有后缀）的一项单独出卡；协议键本身不算提及。"""
+        """原来两项仍已确认。多出来的裸 000001 保持未完成，计划不可确认。协议没写题就不补。"""
 
         print("\n[TestAi04TouchedWithoutValue] 持有多一项")
         sentence = _BANK
@@ -200,7 +239,8 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
                 {"mention": "600519", "code": "600519.SH", "status": "confirmed"},
                 {"mention": "000858", "code": "000858.SZ", "status": "confirmed"},
                 {"mention": "000001"},
-            ]
+            ],
+            "confidence": {"shares": "confirmed"},
         }
         with tempfile.TemporaryDirectory() as temp_dir:
             assistant = _assistant(temp_dir)
@@ -231,12 +271,14 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
             self.assertIn(holdings[2].get("code"), (None, ""))
             self.assertNotEqual(holdings[2].get("status"), "confirmed")
             self.assertFalse(_confirmable(plan))
-            self.assertEqual(len(pending), 1)
-            self.assertEqual(pending[0].get("index"), 2)
-            self.assertEqual(pending[0].get("name"), "shares")
-            self.assertEqual(pending[0].get("mention"), "000001")
-            self.assertNotIn("600519", str(pending[0].get("prompt") or ""))
-            self.assertNotIn("000858", str(pending[0].get("prompt") or ""))
+            self.assertEqual(pending, [])
+            self.assertEqual(
+                [str(step.get("skill_name") or "") for step in (plan.get("steps") or [])],
+                ["qt.ai.system.fallback"],
+            )
+            missing = str(((plan.get("steps") or [{}])[0].get("inputs") or {}).get("missing_info") or "")
+            print(" missing:", missing)
+            self.assertIn("shares", missing)
 
     def test_revision_entry_keeps_literals_in_the_checkers(self) -> None:
         """修改句入口不复制日期格式、后缀和公司名。"""

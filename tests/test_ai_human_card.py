@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 
 from qteasy_ai.app import QteasyAssistant, _mark_rejected_slot_changes, build_default_registry
+from qteasy_ai.planner import Planner
 from qteasy_ai.match_notice import render_match_notice
 from qteasy_ai.human_card import (
     HUMAN_CARD_KINDS,
@@ -30,7 +31,7 @@ from qteasy_ai.human_card import (
 )
 from qteasy_ai.slot_graph import date_pending_rows
 from qteasy_ai.provider import FakeLLMProvider
-from tests.parse_protocol import protocol_reply
+from tests.parse_protocol import open_parsed, protocol_reply
 from qteasy_ai.memory_store import MemoryStore
 from qteasy_ai.session import ConversationState, SessionStore
 from qteasy_ai.workbench.human import format_human_from_payload
@@ -849,7 +850,14 @@ class TestAiHumanCardClarify(unittest.TestCase):
             asst.planner.provider = FakeLLMProvider(
                 replies=[
                     protocol_reply(follow, "data.refill", "revise"),
-                    json.dumps({"start": "20180101", "end": "20201231"}, ensure_ascii=False),
+                    json.dumps(
+                        {
+                            "start": "20180101",
+                            "end": "20201231",
+                            "confidence": {"start": "confirmed", "end": "confirmed"},
+                        },
+                        ensure_ascii=False,
+                    ),
                     asked,
                 ]
             )
@@ -881,6 +889,79 @@ class TestAiHumanCardClarify(unittest.TestCase):
             self.assertNotIn("abandon", str(notices[0].get("text") or ""))
             self.assertNotIn("skipped", str(notices[0].get("text") or "").lower())
 
+    def test_withheld_fill_stays_clarifying(self) -> None:
+        """只有暂扣、没有题目时任务留在 clarifying。依赖对不上的空说明仍结束。"""
+
+        print("\n[TestAiHumanCardClarify] 暂扣留在 clarifying，空说明仍结束")
+        query = "xyzzy unmatched formula 000300.SH"
+        fake = FakeLLMProvider(
+            replies=[
+                protocol_reply(query, "data.summary"),
+                json.dumps({"shares": "000300.SH"}, ensure_ascii=False),
+            ]
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            asst = QteasyAssistant(
+                provider=fake,
+                registry=build_default_registry(),
+                memory_store=MemoryStore(base_dir=temp_dir),
+            )
+            payload = asst.plan(query, response_style="raw", session_id="s-withheld")
+            session = asst.session_store.load("s-withheld")
+            steps = (payload.get("plan") or {}).get("steps") or []
+            pending = session.task.pending_clarification if session.task else None
+            names = []
+            if isinstance(pending, dict):
+                names = [
+                    item.get("name")
+                    for item in (pending.get("pending") or [])
+                    if isinstance(item, dict)
+                ]
+            record = ((payload.get("plan") or {}).get("assumptions") or {}).get("fill_record") or {}
+            withheld = record.get("withheld") or {}
+            print(" status:", session.task.status, "skills:", [step.get("skill_name") for step in steps])
+            print(" pending:", names, "withheld:", list(withheld))
+            self.assertEqual(steps[0].get("skill_name"), "qt.ai.system.fallback")
+            self.assertEqual(names, [])
+            self.assertIn("shares", withheld)
+            self.assertEqual(session.task.status, "clarifying")
+
+            depend_query = "取 000300.SH 日线再算收益"
+            opened = FakeLLMProvider(
+                replies=[
+                    json.dumps(
+                        {
+                            "steps": [
+                                {"skill_name": "qt.ai.data.kline", "inputs": {"shares": "000300.SH"}},
+                                {
+                                    "skill_name": "qt.ai.hp.returns",
+                                    "inputs": {},
+                                    "depends_on": ["step_9"],
+                                },
+                            ]
+                        }
+                    )
+                ]
+            )
+            rejected = Planner(build_default_registry(), provider=opened, env_facts={}).build_plan(
+                depend_query,
+                mode="plan",
+                parsed=open_parsed(depend_query),
+            )
+            state = ConversationState(session_id="s-depend")
+            state.start_task(query=depend_query)
+            asst._sync_session_from_plan(state, rejected, query=depend_query, skip_classify=False)
+            print(
+                " depend status:",
+                state.task.status,
+                "reason:",
+                rejected.steps[0].inputs.get("reason"),
+                "closed:",
+                QteasyAssistant._plan_is_closed_note(rejected),
+            )
+            self.assertEqual(rejected.steps[0].inputs.get("reason"), "unresolved_depends")
+            self.assertTrue(QteasyAssistant._plan_is_closed_note(rejected))
+            self.assertEqual(state.task.status, "done")
 
     def test_format_human_includes_clarify_answer(self) -> None:
         """clarify.payload.answer 出现在 --human 正文。"""

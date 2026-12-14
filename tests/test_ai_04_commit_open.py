@@ -57,6 +57,7 @@ class TestAi04CommitOpen(unittest.TestCase):
                         "shares": "000001.SZ,000002.SZ,000858.SZ",
                         "weights": [5.0, 3.0, 2.0],
                         "mode": "weighted",
+                        "confidence": {"shares": "confirmed", "weights": "confirmed"},
                     },
                     ensure_ascii=False,
                 ),
@@ -115,7 +116,11 @@ class TestAi04CommitOpen(unittest.TestCase):
                 }
             ]
         }
-        protocol = {"shares": "510300,510500", "freq": "d"}
+        protocol = {
+            "shares": "510300,510500",
+            "freq": "d",
+            "confidence": {"shares": "confirmed", "freq": "confirmed"},
+        }
         plan = Planner(
             self.registry,
             provider=FakeLLMProvider(
@@ -210,7 +215,11 @@ class TestAi04CommitOpen(unittest.TestCase):
             provider=FakeLLMProvider(
                 replies=[
                     json.dumps(compose, ensure_ascii=False),
-                    json.dumps({"shares": "510300,510500", "freq": "d"}, ensure_ascii=False),
+                    json.dumps({
+                        "shares": "510300,510500",
+                        "freq": "d",
+                        "confidence": {"shares": "confirmed", "freq": "confirmed"},
+                    }, ensure_ascii=False),
                 ]
             ),
             env_facts={},
@@ -251,7 +260,7 @@ class TestAi04CommitOpen(unittest.TestCase):
         self.assertFalse(confirmable)
 
     def test_open_code_card_rejects_company_and_accepts_digits(self) -> None:
-        """原句没写代码就出代码卡。平安银行不可确认；用户写出的 600519 收成带后缀代码。"""
+        """原句没写代码就出代码卡。平安银行停在澄清回退；用户写出的 600519 收成带后缀代码。"""
 
         print("\n[TestAi04CommitOpen] 开放图代码卡")
         query = "取一支股票的日线，算收益，再出一页图"
@@ -281,15 +290,13 @@ class TestAi04CommitOpen(unittest.TestCase):
         }
         print(" company skills:", [step.get("skill_name") for step in visible["steps"]])
         pending = _pending(refused)
-        print(" company prompt:", [(item.get("name"), item.get("prompt"), item.get("items")) for item in pending])
+        missing = str((visible["steps"][0].get("inputs") or {}).get("missing_info") or "") if visible["steps"] else ""
+        print(" company pending:", [(item.get("name"), item.get("prompt")) for item in pending])
+        print(" company missing:", missing)
         self.assertIn("qt.ai.system.fallback", [step.get("skill_name") for step in visible["steps"]])
-        self.assertTrue(any("平安银行" in str(item.get("prompt") or "") for item in pending))
-        # 公司名只是一个未完成的项：没有代码，也不是 confirmed，不会进入可执行图。
-        company_items = [item for row in pending for item in (row.get("items") or [])]
-        self.assertEqual(
-            [(item.get("mention"), item.get("code"), item.get("status")) for item in company_items],
-            [("平安银行", "", "incomplete")],
-        )
+        self.assertEqual(pending, [])
+        self.assertIn("shares", missing)
+        self.assertNotIn("请确认平安银行", missing)
         accepted_kline = next(
             (row.get("inputs") or {} for row in visible["accepted_steps"] if row.get("skill_name") == "qt.ai.data.kline"),
             {},
@@ -389,7 +396,7 @@ class TestAi04CommitOpen(unittest.TestCase):
                         job,
                         job,
                         json.dumps(compose, ensure_ascii=False),
-                        json.dumps({"freq": "d"}, ensure_ascii=False),
+                        json.dumps({"freq": "d", "confidence": {"freq": "confirmed"}}, ensure_ascii=False),
                         json.dumps({
                             "questions": [
                                 {
@@ -419,7 +426,7 @@ class TestAi04CommitOpen(unittest.TestCase):
             assistant.apply_provider(
                 FakeLLMProvider(
                     replies=[
-                        json.dumps({"shares": answer}, ensure_ascii=False),
+                        json.dumps({"shares": answer, "confidence": {"shares": "confirmed"}}, ensure_ascii=False),
                         json.dumps({
                             "questions": [
                                 {

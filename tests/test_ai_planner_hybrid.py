@@ -44,7 +44,10 @@ class TestAiPlannerHybrid(unittest.TestCase):
         fake = FakeLLMProvider(
             replies=[
                 protocol_reply(query, "data.summary"),
-                json.dumps({"shares": "000300.SH"}, ensure_ascii=False),
+                json.dumps(
+                    {"shares": "000300.SH", "confidence": {"shares": "confirmed"}},
+                    ensure_ascii=False,
+                ),
             ]
         )
         planner = Planner(self.registry, provider=fake, env_facts={})

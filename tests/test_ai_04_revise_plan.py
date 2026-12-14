@@ -69,10 +69,23 @@ def _arm(
     assistant.planner.provider = FakeLLMProvider(
         replies=[
             protocol_reply(query, job, relation),
-            json.dumps(slots or {}, ensure_ascii=False),
+            _fill_slots(slots),
             asked,
         ]
     )
+
+
+def _fill_slots(slots: Optional[Dict[str, Any]]) -> str:
+    """填槽协议。没写 confidence 的非空槽记成 confirmed，才会写入。"""
+
+    body = dict(slots or {})
+    if "confidence" not in body:
+        body["confidence"] = {
+            key: "confirmed"
+            for key, value in body.items()
+            if key != "mode" and value not in (None, "", [])
+        }
+    return json.dumps(body, ensure_ascii=False)
 
 
 def _assistant(temp_dir: str) -> QteasyAssistant:

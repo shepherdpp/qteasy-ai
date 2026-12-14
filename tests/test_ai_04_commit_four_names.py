@@ -74,6 +74,7 @@ _PROTOCOL = {
     "benchmark": {"mention": "沪深300指数", "code": "000300.SH"},
     "weights": [0.25, 0.25, 0.25, 0.25],
     "mode": "weighted",
+    "confidence": {"weights": "confirmed"},
 }
 
 

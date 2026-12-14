@@ -66,7 +66,7 @@ class TestAiProcessReceipt(unittest.TestCase):
                 replies=[
                     "not-a-protocol",
                     json.dumps({"steps": _STEPS}),
-                    json.dumps({"shares": "000300.SH"}),
+                    json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
                 ],
                 store=store,
                 session_id="s-receipt",
@@ -186,7 +186,7 @@ class TestAiProcessReceipt(unittest.TestCase):
             replies=[
                 "not-a-protocol",
                 json.dumps({"steps": _STEPS}),
-                json.dumps({"shares": "000300.SH"}),
+                json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
             ]
         )
         with tempfile.TemporaryDirectory() as temp_dir:

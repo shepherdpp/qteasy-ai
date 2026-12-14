@@ -73,6 +73,12 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
                         "lookback_days": 20,
                         "threshold": 0.1,
                         "metric": "drawdown",
+                        "confidence": {
+                            "industry": "confirmed",
+                            "lookback_days": "confirmed",
+                            "threshold": "confirmed",
+                            "metric": "confirmed",
+                        },
                     },
                     ensure_ascii=False,
                 ),
@@ -132,7 +138,16 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         chinese = FakeLLMProvider(
             replies=[
                 protocol_reply(bare, "research.screen"),
-                json.dumps({"industry": "银行业", "lookback_days": 20, "threshold": 0.1}, ensure_ascii=False),
+                json.dumps({
+                    "industry": "银行业",
+                    "lookback_days": 20,
+                    "threshold": 0.1,
+                    "confidence": {
+                        "industry": "confirmed",
+                        "lookback_days": "confirmed",
+                        "threshold": "confirmed",
+                    },
+                }, ensure_ascii=False),
                 json.dumps({
                     "questions": [{
                         "name": "metric",
@@ -188,12 +203,15 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         self.assertNotIn("industry", none_plan.steps[0].inputs)
 
     def test_clicked_option_conflict_keeps_other_slots(self) -> None:
-        """点过且尚未拒绝的枚举就是候选。模型另交的 id 不盖掉它。原句不补未交的槽。"""
+        """点选留在填槽提示里。有模型时候选跟协议，原句不补未交的槽。"""
 
-        print("\n[TestAi04A6] 点选枚举不被协议盖掉")
+        print("\n[TestAi04A6] 点选留在提示，候选跟协议")
         session = ConversationState.empty("a6-option")
         session.start_task(query="筛股 20d 10% 银行业", job="research.screen")
-        fake = FakeLLMProvider(replies=[json.dumps({"metric": "gain"}, ensure_ascii=False)])
+        fake = FakeLLMProvider(replies=[json.dumps(
+            {"metric": "gain", "confidence": {"metric": "confirmed"}},
+            ensure_ascii=False,
+        )])
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(
             "筛股 20d 10% 银行业",
             mode="plan",
@@ -213,12 +231,15 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
             for row in accepted
             if isinstance(row, dict)
         ]
+        prompt = next((text for text in fake.prompts if text.startswith("Slot protocol.")), "")
         print(" pending:", [item.get("name") for item in pending])
         print(" metrics:", metrics)
+        print(" prompt has drawdown:", "drawdown" in prompt)
         print(" accepted industries:", industries)
+        self.assertIn("drawdown", prompt)
         self.assertNotIn("metric", [item.get("name") for item in pending])
-        self.assertIn("drawdown", metrics)
-        self.assertNotIn("gain", metrics)
+        self.assertIn("gain", metrics)
+        self.assertNotIn("drawdown", metrics)
         self.assertNotIn("银行业", industries)
 
     def test_screen_heuristic_and_followup(self) -> None:
@@ -302,7 +323,11 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
             replies=[
                 protocol_reply(fetch, "data.read"),
                 json.dumps(
-                    {"names": "industry,stock_name", "shares": "000001.SZ"},
+                    {
+                        "names": "industry,stock_name",
+                        "shares": "000001.SZ",
+                        "confidence": {"names": "confirmed", "shares": "confirmed"},
+                    },
                     ensure_ascii=False,
                 ),
             ]
@@ -387,7 +412,7 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         opened = FakeLLMProvider(
             replies=[
                 json.dumps({"steps": steps}),
-                json.dumps({"shares": "000300.SH"}),
+                json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
             ]
         )
         dry = Planner(self.registry, provider=opened, env_facts={}).build_plan(
@@ -427,7 +452,11 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         fake = FakeLLMProvider(
             replies=[
                 json.dumps({"steps": rough}, ensure_ascii=False),
-                json.dumps({"shares": "000300.SH", "freq": "d"}),
+                json.dumps({
+                    "shares": "000300.SH",
+                    "freq": "d",
+                    "confidence": {"shares": "confirmed", "freq": "confirmed"},
+                }),
                 json.dumps({
                     "questions": [{
                         "name": "htype_names",
@@ -500,6 +529,12 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
                         "freq": "d",
                         "htype_names": "close",
                         "start": "20240101",
+                        "confidence": {
+                            "shares": "confirmed",
+                            "freq": "confirmed",
+                            "htype_names": "confirmed",
+                            "start": "confirmed",
+                        },
                     }
                 ),
             ]
@@ -612,7 +647,7 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         fake = FakeLLMProvider(
             replies=[
                 json.dumps({"steps": linked}),
-                json.dumps({"shares": "000300.SH"}),
+                json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
             ]
         )
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(
@@ -696,7 +731,7 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         bound = FakeLLMProvider(
             replies=[
                 json.dumps({"steps": empty}),
-                json.dumps({"shares": "000300.SH"}),
+                json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
             ]
         )
         dry = Planner(self.registry, provider=bound, env_facts={}).build_plan(

@@ -322,6 +322,7 @@ class Planner:
         self._fill_task = None
         self._fill_record = None
         self._fill_debug_entry = None
+        self._fill_outline = ""
         self._revision_query = ""
         if mode == "ask":
             steps = []
@@ -742,6 +743,7 @@ class Planner:
             current["fetch"] = ""
             current["fetched_material"] = held
             current.pop("debug_entry", None)
+            current["outline"] = str(outline or "")
             if debug and entries:
                 current["debug_entries"] = entries
             return current
@@ -771,6 +773,7 @@ class Planner:
             current["fetch"] = ""
             current["fetched_material"] = material
         current.pop("debug_entry", None)
+        current["outline"] = str(outline or "")
         if debug and entries:
             current["debug_entries"] = entries
         return current
@@ -828,6 +831,7 @@ class Planner:
         """确认后的整包才改图、填槽。未确认、放弃和宪法都不进填槽。"""
 
         package = dict(package or {})
+        self._fill_outline = str(package.get("outline") or "")
         task = getattr(session, "task", None) if session is not None else None
         old_job = str(getattr(task, "job", "") or "") if task is not None else ""
         existing_id = str(getattr(task, "plan_id", "") or "") if task is not None else ""
@@ -1169,6 +1173,7 @@ class Planner:
                     task.fill_debug = existing
             final_plan.planner_trace["fill_debug"] = existing
         self._fill_debug_entry = None
+        self._fill_outline = ""
         self._classify_protocol = ""
         return final_plan
 

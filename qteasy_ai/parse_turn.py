@@ -340,13 +340,17 @@ def present_recover_card(
     }
 
 
-def format_card_replies(rows: Sequence[Dict[str, Any]]) -> str:
+def format_card_replies(rows: Sequence[Dict[str, Any]], brief: bool = False) -> str:
     """把同一句意图卡上的空白框回复写成 ``Card replies``。
+
+    默认仍是全文，解析路径用这一份。``brief`` 为真时只留题干和回复，填槽用这一份。
 
     Parameters
     ----------
     rows : sequence of dict
         每一轮的题干、官方选项、推荐开放句和回复。
+    brief : bool, optional
+        为真时不贴官方选项和推荐开放句。默认 False。
 
     Returns
     -------
@@ -358,22 +362,20 @@ def format_card_replies(rows: Sequence[Dict[str, Any]]) -> str:
     for index, row in enumerate(rows or [], 1):
         if not isinstance(row, dict):
             continue
-        options = [
-            f"{str(item.get('id') or '')} {str(item.get('label') or '')}".strip()
-            for item in (row.get("options") or [])
-            if isinstance(item, dict) and str(item.get("id") or "")
+        lines = [
+            f"Round {index}",
+            "Question: " + str(row.get("prompt") or ""),
         ]
-        blocks.append(
-            "\n".join(
-                [
-                    f"Round {index}",
-                    "Question: " + str(row.get("prompt") or ""),
-                    "Official options: " + "; ".join(options),
-                    "Recommended open intent: " + str(row.get("open_intent") or ""),
-                    "Reply: " + str(row.get("reply") or ""),
-                ]
-            )
-        )
+        if not brief:
+            options = [
+                f"{str(item.get('id') or '')} {str(item.get('label') or '')}".strip()
+                for item in (row.get("options") or [])
+                if isinstance(item, dict) and str(item.get("id") or "")
+            ]
+            lines.append("Official options: " + "; ".join(options))
+            lines.append("Recommended open intent: " + str(row.get("open_intent") or ""))
+        lines.append("Reply: " + str(row.get("reply") or ""))
+        blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 
 

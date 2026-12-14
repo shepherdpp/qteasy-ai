@@ -162,6 +162,10 @@ class TestAi04CommitElements(unittest.TestCase):
             ],
             "mode": "equal",
             "asset_type": "E",
+            "confidence": {
+                "holdings": "confirmed",
+                "asset_type": "confirmed",
+            },
         }
         sentence = "600519 和 000858 做一条等权组合"
         plan = _planner(
@@ -189,17 +193,20 @@ class TestAi04CommitElements(unittest.TestCase):
         )
         first = planner.build_plan(_QUERY, mode="plan")
         first_shares = _snap(first, "qt.ai.data.kline").get("shares") or []
+        withheld = (((first.assumptions or {}).get("fill_record") or {}).get("withheld") or {}).get("shares") or {}
+        held_items = withheld.get("value") if isinstance(withheld.get("value"), list) else []
         print(" first shares:", first_shares)
-        print(" first statuses:", [item.get("status") for item in first_shares if isinstance(item, dict)])
+        print(" withheld shares:", held_items)
+        self.assertNotIn("600519.SH", json.dumps(first_shares, ensure_ascii=False))
         self.assertIn(
             "600519.SH",
-            [item.get("code") for item in first_shares if isinstance(item, dict)],
+            [item.get("code") for item in held_items if isinstance(item, dict)],
         )
         self.assertTrue(
             all(
-                item.get("status") != "confirmed"
-                for item in first_shares
-                if isinstance(item, dict) and item.get("code") == "600519.SH"
+                item.get("status") == "pending"
+                for item in held_items
+                if isinstance(item, dict) and item.get("code")
             )
         )
         bound_items = [
@@ -574,6 +581,7 @@ class TestAi04HoldCompareCodeRule(unittest.TestCase):
             "mode": "equal",
             "start": None,
             "end": None,
+            "confidence": {"shares": "confirmed", "benchmark": "confirmed"},
         }
         job = json.dumps({"job": "research.hold_compare"})
         plan = _planner(

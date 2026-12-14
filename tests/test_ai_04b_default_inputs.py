@@ -145,7 +145,10 @@ class TestAi04bDefaultInputs(unittest.TestCase):
             print(" entry pending:", [item.get("name") for item in rows])
             self.assertEqual([item.get("name") for item in rows], ["shares"])
             assistant.apply_provider(
-                FakeLLMProvider(replies=[json.dumps({"shares": "600519"}, ensure_ascii=False)])
+                FakeLLMProvider(replies=[json.dumps(
+                    {"shares": "600519", "confidence": {"shares": "confirmed"}},
+                    ensure_ascii=False,
+                )])
             )
             second = _raw_plan(
                 assistant.plan("", response_style="raw", session_id="open-kernel", answers=["600519"])

@@ -104,7 +104,11 @@ class TestAi04Wire(unittest.TestCase):
             {"skill_name": "qt.ai.hp.returns", "inputs": {}, "depends_on": ["step_1"]},
             {"skill_name": "qt.ai.hp.plot", "inputs": {"page": 1}, "depends_on": ["step_2"]},
         ]
-        protocol = {"shares": "000300.SH", "freq": "d"}
+        protocol = {
+            "shares": "000300.SH",
+            "freq": "d",
+            "confidence": {"shares": "confirmed", "freq": "confirmed"},
+        }
         fake = FakeLLMProvider(
             replies=[json.dumps({"steps": steps}), json.dumps(protocol, ensure_ascii=False)]
         )
@@ -148,6 +152,12 @@ class TestAi04Wire(unittest.TestCase):
             "htype_names": "close",
             "start": "20240101",
             "end": "20240630",
+            "confidence": {
+                "shares": "confirmed",
+                "htype_names": "confirmed",
+                "start": "confirmed",
+                "end": "confirmed",
+            },
         }
         fake = FakeLLMProvider(
             replies=[json.dumps({"steps": steps}), json.dumps(protocol, ensure_ascii=False)]
@@ -614,6 +624,12 @@ class TestAi04Wire(unittest.TestCase):
             "htype_names": "close",
             "start": "20240101",
             "end": "20240630",
+            "confidence": {
+                "shares": "confirmed",
+                "htype_names": "confirmed",
+                "start": "confirmed",
+                "end": "confirmed",
+            },
         }
         fake = FakeLLMProvider(
             replies=[json.dumps({"steps": steps}), json.dumps(protocol, ensure_ascii=False)]

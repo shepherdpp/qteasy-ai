@@ -221,7 +221,7 @@ class TestAi04FillLoop(unittest.TestCase):
             self.assertTrue((plan.get("assumptions") or {}).get("clarification", {}).get("fill_authored"))
 
     def test_judge_report_has_two_blocks(self) -> None:
-        """质检报告只有 accepted 和 rejected。空值与非法值理由不同。"""
+        """质检报告有 accepted、rejected 和 withheld。空着的必填是用户未明确给出。"""
 
         print("\n[TestAi04FillLoop] 报告两块")
         required = {
@@ -263,10 +263,9 @@ class TestAi04FillLoop(unittest.TestCase):
         print(" keys:", sorted(report))
         print(" accepted:", report.get("accepted"))
         print(" rejected:", report.get("rejected"))
-        self.assertEqual(set(report), {"accepted", "rejected"})
+        self.assertEqual(set(report), {"accepted", "rejected", "withheld"})
         print(" empty required:", report["rejected"].get("symbol"))
-        self.assertNotEqual(report["rejected"].get("symbol"), _NOT_GIVEN)
-        self.assertTrue(report["rejected"].get("symbol"))
+        self.assertEqual(report["rejected"].get("symbol"), _NOT_GIVEN)
         self.assertEqual(report["rejected"].get("start"), _NOT_GIVEN)
         self.assertIn("20251340", report["rejected"].get("when") or "")
         self.assertNotEqual(report["rejected"].get("when"), _NOT_GIVEN)
@@ -674,14 +673,20 @@ class TestAi04FillLoop(unittest.TestCase):
             ensure_ascii=False,
         )
         snapshot = json.dumps((extras.get("accepted_steps") or []), ensure_ascii=False)
-        print(" prompt extracts only named values:", "Extract only values the user actually named." in prompt)
-        print(" prompt uses null:", "Use null for a slot the user did not name." in prompt)
+        print(" prompt example is not a value:", "example: an illustration. Not a value." in prompt)
+        print(" prompt null when absent:", "Submit null when the value is in none of the task sentence, the intent-card reply, and the outline." in prompt)
         print(" steps:", blob)
         print(" snapshot:", snapshot)
-        self.assertIn("Extract only values the user actually named.", prompt)
-        self.assertIn("Do not invent or repair a value.", prompt)
-        self.assertIn("Use null for a slot the user did not name.", prompt)
-        self.assertIn("Do not pick one the user did not say.", prompt)
+        self.assertIn("example: an illustration. Not a value.", prompt)
+        self.assertIn("constraint: what a clear value looks like. Not a value to submit.", prompt)
+        self.assertIn(
+            "Submit null when the value is in none of the task sentence, the intent-card reply, and the outline.",
+            prompt,
+        )
+        self.assertIn("Mark a value pending when it is estimated from the outline.", prompt)
+        self.assertIn("Mark a value confirmed when the user already wrote it.", prompt)
+        self.assertNotIn("Extract only values the user actually named.", prompt)
+        self.assertNotIn("Do not invent or repair a value.", prompt)
         self.assertNotIn('"freq": "d"', blob)
         self.assertNotIn('"freq": "d"', snapshot)
 

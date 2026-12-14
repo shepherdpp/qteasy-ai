@@ -293,6 +293,7 @@ class TestSlotMention(unittest.TestCase):
                 "end": "20240331",
                 "freq": "d",
                 "mode": None,
+                "confidence": {"start": "confirmed", "end": "confirmed", "freq": "confirmed"},
             },
         )
         record = {
@@ -359,7 +360,11 @@ class TestFetchWiring(unittest.TestCase):
                 replies=[
                     json.dumps(payload),
                     json.dumps(
-                        {"shares": "600519.SH,000858.SZ", "htype_names": "close"},
+                        {
+                            "shares": "600519.SH,000858.SZ",
+                            "htype_names": "close",
+                            "confidence": {"shares": "confirmed", "htype_names": "confirmed"},
+                        },
                         ensure_ascii=False,
                     ),
                     _card_reply(),

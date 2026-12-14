@@ -1575,11 +1575,22 @@ class QteasyAssistant:
 
     @staticmethod
     def _plan_is_closed_note(plan: Any) -> bool:
-        """有说明、但没有可答项。不是澄清中断。"""
+        """有说明、但没有可答项。填槽暂扣除外，那种任务还没结束。
+
+        空 ``pending`` 的 ``clarify_required`` 里还有依赖对不上的说明。
+        只有澄清带 ``fill_authored`` 且 ``fill_record.withheld`` 非空时，
+        才不算说明性收口。``not_supported_yet`` 和 ``plan_only`` 仍是收口。
+        """
 
         assumptions = getattr(plan, "assumptions", None) or {}
         clar = assumptions.get("clarification")
-        return isinstance(clar, dict) and bool(clar) and not clarification_needs_answer(clar)
+        if not (isinstance(clar, dict) and bool(clar) and not clarification_needs_answer(clar)):
+            return False
+        record = assumptions.get("fill_record")
+        withheld = record.get("withheld") if isinstance(record, dict) else None
+        if clar.get("fill_authored") and isinstance(withheld, dict) and withheld:
+            return False
+        return True
 
     @staticmethod
     def _plan_is_clarify(plan: Any) -> bool:
@@ -2213,7 +2224,7 @@ class QteasyAssistant:
             )
             self._sync_session_from_plan(state, plan, query=asked, skip_classify=False)
             clar = (plan.assumptions or {}).get("clarification")
-            if state.task is not None and isinstance(clar, dict) and clar and not clarification_needs_answer(clar):
+            if state.task is not None and self._plan_is_closed_note(plan):
                 state.task.set_pending(None)
                 state.task.set_missing([])
                 state.task.mark_done()
@@ -2482,7 +2493,7 @@ class QteasyAssistant:
                 return
             state.start_task(query=query)
         answerable = isinstance(clarification, dict) and clarification_needs_answer(clarification)
-        closed_note = isinstance(clarification, dict) and bool(clarification) and not answerable
+        closed_note = self._plan_is_closed_note(plan)
         if closed_note:
             state.task.set_pending(None)
             state.task.set_missing([])

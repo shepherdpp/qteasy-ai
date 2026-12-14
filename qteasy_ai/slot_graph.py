@@ -22,6 +22,7 @@ import json
 import re
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
+from .parse_turn import format_card_replies
 from .slot_decl import clarification_prompt
 from .wire import _can_emit_panel, align_steps, choice_card
 from .wires import format_wire_digest
@@ -981,10 +982,14 @@ def _accept_element_value(slot: Dict[str, Any], value: Any, source: str) -> Any:
 
 
 def coerce_slot_value(slot: Dict[str, Any], value: Any) -> Any:
-    """按槽的合同收一个值。对照原文用值本身，避免把已写下的合法值再拒一次。"""
+    """按槽的合同收一个值。对照原文用值本身，避免把已写下的合法值再拒一次。
+
+    已经写在步骤上的代码复查通过后仍是已确认。新提交的确认度由质检按标记盖。
+    """
 
     source = "" if value is None else str(value)
-    return accept_slot_value(slot, value, source)
+    accepted = accept_slot_value(slot, value, source)
+    return _stamp_item_status(accepted, "confirmed")
 
 
 def _joined_text(value: Any) -> str:
@@ -1164,15 +1169,20 @@ def _judge_slots(
     sentence: str,
     history: Sequence[Dict[str, Any]],
     held_back: Optional[Dict[str, Any]] = None,
+    confidence: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, Any]:
     """同一次判断。收下的是 value 和 source，拒绝的是理由字符串。
 
-    空着的必填用现有拒因。点到了但没有值才写「用户未明确给出」。
+    必填且没给出写「用户未明确给出」。点到了但没有值也写这一句。
+    点到了、值非空、而且形状已经通过之后，标记是 confirmed 才写入，来源 user。
+    其余合法值放进 withheld，不写入，也不放进 rejected。
     没点到又有缺省声明的格子在这一次收下，来源是 default。
     """
 
     accepted: Dict[str, Dict[str, Any]] = {}
     rejected: Dict[str, str] = {}
+    withheld: Dict[str, Dict[str, Any]] = {}
+    marks = confidence or {}
     held = held_back or {}
     user_text = _user_source_text(sentence, history)
     for slot in projected:
@@ -1188,14 +1198,16 @@ def _judge_slots(
                 rejected[name] = _NOT_GIVEN
                 continue
             source = user_text
-            if slot.get("element"):
-                value = accept_slot_value(slot, raw, source)
-            else:
-                value = accept_slot_value(slot, raw, source)
+            value = accept_slot_value(slot, raw, source)
             if value in (None, "", []):
                 rejected[name] = _reject_reason(slot, raw)
                 continue
-            accepted[name] = {"value": value, "source": "user"}
+            mark = str(marks.get(name) or "")
+            stamped = _stamp_item_status(value, mark)
+            if mark == "confirmed":
+                accepted[name] = {"value": stamped, "source": "user"}
+            else:
+                withheld[name] = {"value": stamped, "confidence": "pending"}
             continue
         current = _read_input(steps, name)
         if current not in (None, "", []):
@@ -1225,7 +1237,7 @@ def _judge_slots(
                 if checked in (None, "", []):
                     rejected[name] = _reject_reason(slot, offered)
                     continue
-            rejected[name] = _reject_reason(slot, "")
+            rejected[name] = _NOT_GIVEN
             continue
         if not _has_declared_default(slot):
             continue
@@ -1242,7 +1254,7 @@ def _judge_slots(
             rejected[name] = _reject_reason(slot, value)
             continue
         accepted[name] = {"value": checked, "source": "default"}
-    return {"accepted": accepted, "rejected": rejected}
+    return {"accepted": accepted, "rejected": rejected, "withheld": withheld}
 
 
 def _apply_judged(
@@ -1290,6 +1302,77 @@ def _apply_judged(
         planner._fill_mode = mode
 
 
+def _stamp_item_status(value: Any, mark: str) -> Any:
+    """项上的 status 跟着整槽标记。pending 时写出的那一只也不再盖回已确认。"""
+
+    if not isinstance(value, list):
+        return value
+    status = "confirmed" if mark == "confirmed" else "pending"
+    stamped: List[Any] = []
+    for item in value:
+        if isinstance(item, dict) and str(item.get("code") or "").strip():
+            row = dict(item)
+            row["status"] = status
+            stamped.append(row)
+            continue
+        stamped.append(item)
+    return stamped
+
+
+def _protocol_confidence(raw: str, values: Mapping[str, Any]) -> Dict[str, str]:
+    """只读协议旁边的 confidence。非空槽漏标或标错都记成 pending，不再要一次。"""
+
+    payload = _parse_json(raw) or {}
+    source = payload.get("confidence") if isinstance(payload.get("confidence"), dict) else {}
+    marks: Dict[str, str] = {}
+    for name, value in (values or {}).items():
+        if str(name) == "mode" or value in (None, "", []):
+            continue
+        mark = str(source.get(name) or "")
+        marks[str(name)] = mark if mark in {"confirmed", "pending"} else "pending"
+    return marks
+
+
+def _static_slot_mark(value: Any, sentence: str) -> str:
+    """无模型：代码逐项对照原文。有一项没写出则整槽 pending，非代码值是 confirmed。"""
+
+    if isinstance(value, list):
+        pieces = []
+        for item in value:
+            if isinstance(item, dict):
+                piece = str(item.get("code") or item.get("mention") or "").strip()
+            else:
+                piece = str(item or "").strip()
+            if piece:
+                pieces.append(piece)
+    elif isinstance(value, str) and value.strip():
+        pieces = [part.strip() for part in value.replace("，", ",").split(",") if part.strip()]
+    else:
+        return "confirmed"
+    if not pieces:
+        return "confirmed"
+    codes: List[str] = []
+    for piece in pieces:
+        code = _reviewed_code(piece, sentence)
+        if not code:
+            return "confirmed"
+        codes.append(code)
+    if any(not _user_wrote_code(code, sentence) for code in codes):
+        return "pending"
+    return "confirmed"
+
+
+def _static_confidence(candidates: Mapping[str, Any], sentence: str) -> Dict[str, str]:
+    """无模型候选上的整槽标记。空值和 mode 不进入这份标记。"""
+
+    marks: Dict[str, str] = {}
+    for name, value in (candidates or {}).items():
+        if str(name) == "mode" or value in (None, "", []):
+            continue
+        marks[str(name)] = _static_slot_mark(value, sentence)
+    return marks
+
+
 def _model_fill_candidates(
     planner: Any,
     steps: Sequence[Any],
@@ -1297,7 +1380,9 @@ def _model_fill_candidates(
     sentence: str,
     history: Sequence[Dict[str, Any]],
     revision_query: str,
-) -> Tuple[Dict[str, Any], str]:
+    outline: str = "",
+    intent_card: str = "",
+) -> Tuple[Dict[str, Any], str, Dict[str, str]]:
     """有模型时只调用一次填槽协议。回答在提示词里，不按槽名交成候选。"""
 
     slots = [slot for slot in projected if str(slot.get("name") or "")]
@@ -1309,10 +1394,12 @@ def _model_fill_candidates(
             history,
             revision_query=revision_query,
             accepted=_shown_accepted(steps, projected),
+            outline=outline,
+            intent_card=intent_card,
         )
     )
     parsed = _parse_model_slots(raw, [str(slot.get("name") or "") for slot in slots]) or {}
-    return parsed, str(raw or "")
+    return parsed, str(raw or ""), _protocol_confidence(raw, parsed)
 
 
 def _open_slot_answers(history: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
@@ -1518,18 +1605,34 @@ def _fill_cycle(
     revision_query: str = "",
     model_revision: bool = False,
     held_back: Optional[Dict[str, Any]] = None,
+    outline: str = "",
+    intent_card: str = "",
 ) -> Dict[str, Any]:
     """一圈只出一次候选，再质检一次。有模型时不从原句抽槽。"""
 
     provider = getattr(planner, "provider", None)
+    confidence: Dict[str, str] = {}
     if provider is not None and model_revision:
-        candidates, protocol = _read_model_revision(
-            planner, steps, projected, sentence, revision_query
+        candidates, protocol, confidence = _read_model_revision(
+            planner,
+            steps,
+            projected,
+            sentence,
+            revision_query,
+            outline=outline,
+            intent_card=intent_card,
         )
         source = "model"
     elif provider is not None:
-        candidates, protocol = _model_fill_candidates(
-            planner, steps, projected, sentence, history, revision_query
+        candidates, protocol, confidence = _model_fill_candidates(
+            planner,
+            steps,
+            projected,
+            sentence,
+            history,
+            revision_query,
+            outline=outline,
+            intent_card=intent_card,
         )
         source = "model"
     else:
@@ -1558,10 +1661,10 @@ def _fill_cycle(
                 continue
             candidates[name] = value
         mentioned = set(touched)
+        for name, row in open_rows.items():
+            candidates[name] = row.get("answer")
     else:
         mentioned = set()
-    for name, row in open_rows.items():
-        candidates[name] = row.get("answer")
     if model_benchmark:
         if _benchmark_role(source_text):
             mentioned.add("benchmark")
@@ -1583,6 +1686,8 @@ def _fill_cycle(
             if str(key) == "mode" or value in (None, "", []):
                 continue
             mentioned.add(str(key))
+    if source != "model":
+        confidence = _static_confidence(candidates, source_text)
     report = _judge_slots(
         projected,
         steps,
@@ -1591,6 +1696,7 @@ def _fill_cycle(
         source_text,
         history,
         held_back,
+        confidence,
     )
     rejected = report.get("rejected") if isinstance(report.get("rejected"), dict) else {}
     for name, row in open_rows.items():
@@ -1638,23 +1744,56 @@ def _dumb_rows(
     return rows
 
 
+def _suggested_lines(value: Any) -> List[str]:
+    """暂扣建议值原样写进提示。项列表写 mention 和 code，代码串写这串。
+
+    Parameters
+    ----------
+    value : Any
+        暂扣里的值。出卡前不再改成另一种形状。
+
+    Returns
+    -------
+    list of str
+        提示词行。
+    """
+
+    if isinstance(value, list):
+        lines: List[str] = []
+        for item in value:
+            if isinstance(item, dict):
+                lines.append(
+                    "mention="
+                    + str(item.get("mention") or "")
+                    + " code="
+                    + str(item.get("code") or "")
+                )
+            else:
+                lines.append(str(item))
+        return lines
+    return ["" if value is None else str(value)]
+
+
 def _card_prompt(
     sentence: str,
     history: Sequence[Dict[str, Any]],
     accepted: Mapping[str, Any],
     rejected: Mapping[str, str],
     projected: Sequence[Dict[str, Any]],
+    outline: str = "",
+    withheld: Optional[Mapping[str, Any]] = None,
 ) -> str:
-    """出卡提示词。先写目标和字段含义，再列出被拒槽的材料。"""
+    """出卡提示词。被拒槽和暂扣槽各准备一题，建议值按暂扣原样带上。"""
 
     by_name = {str(slot.get("name") or ""): slot for slot in projected}
     lines = [
         "Clarification protocol.",
         "Write the questions the user will see. Do not fill slots and do not choose the answer.",
         (
-            "For every rejected slot, write one question in the user's language. "
-            "explanation says why you ask, what was unclear, and what a clear answer looks like. "
-            "options are likely choices: id from the legal ids below, label in the user's language. "
+            "For every rejected slot and every pending slot, write one question in the user's language. "
+            "explanation says why you ask and what the suggested value is. "
+            "options are likely choices: id from the legal ids below, or the suggested code when contract is empty. "
+            "label in the user's language. "
             "open is the label of a free-text answer. Do not ask about Accepted slots."
         ),
         "reason: why this round was refused. Explain it. The card shows this text separately.",
@@ -1702,22 +1841,52 @@ def _card_prompt(
             lines.append("enum=" + ",".join(str(item) for item in slot.get("enum") or []))
         if _has_declared_default(slot):
             lines.append(f"default={_default_label(slot)}")
-    lines.append("Reply with one question object per rejected slot:")
+    held = withheld if isinstance(withheld, dict) else {}
+    lines.append("Pending: slots kept back. Write one question for each.")
+    for name, item in held.items():
+        lines.append(f"name={name}")
+        value = item.get("value") if isinstance(item, dict) and "value" in item else item
+        lines.extend(_suggested_lines(value))
+    lines.append("Outline: earlier turns. Use it only to estimate. Do not copy it into a code.")
+    if str(outline or "").strip():
+        lines.append(str(outline).strip())
+    lines.append("Reply with one question object per rejected slot and per pending slot:")
     lines.append(
         '{"questions":[{"name":"<slot>","explanation":"...","options":'
         '[{"id":"...","label":"..."}],"open":{"label":"..."}}]}'
     )
-    lines.append("name must be the rejected slot name.")
+    lines.append("name may be a rejected slot or a pending slot.")
+    lines.append(
+        "When contract is empty, keep the suggested code as an option id. "
+        "Do not drop that id because it is not in the contract."
+    )
     return "\n".join(lines)
+
+
+def _question_row(name: str, item: Dict[str, Any], error: str) -> Dict[str, Any]:
+    """抄下一题。选项按协议原样留下，不因合同里没有这个 id 就丢掉。"""
+
+    choices = item.get("options") if isinstance(item.get("options"), list) else []
+    opened = item.get("open") if isinstance(item.get("open"), dict) else None
+    row: Dict[str, Any] = {
+        "name": str(name),
+        "prompt": str(item.get("explanation") or "").strip(),
+        "error": error,
+        "options": [dict(opt) for opt in choices if isinstance(opt, dict)],
+    }
+    if opened:
+        row["open"] = dict(opened)
+    return row
 
 
 def _parse_card_questions(
     raw: str,
     rejected: Mapping[str, str],
+    withheld: Optional[Mapping[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """抄下协议里已经写到的被拒槽。没写到的不补行。
+    """抄下协议里已经写到的被拒槽和暂扣槽。没写到的不补行。
 
-    不是 JSON，或没有一题对上被拒槽时，返回空列表。
+    被拒题的 error 是拒因。暂扣题的 error 留空。不是 JSON 时返回空列表。
     """
 
     if not raw or "[fake-llm]" in raw:
@@ -1726,29 +1895,28 @@ def _parse_card_questions(
     questions = payload.get("questions") if isinstance(payload, dict) else None
     if not isinstance(questions, list):
         return []
+    held = withheld if isinstance(withheld, dict) else {}
+    allowed = {str(name) for name in rejected} | {str(name) for name in held}
     by_q: Dict[str, Dict[str, Any]] = {}
     for item in questions:
         if not isinstance(item, dict):
             continue
         name = str(item.get("name") or "")
-        if name in rejected and name not in by_q:
+        if name in allowed and name not in by_q:
             by_q[name] = item
     rows: List[Dict[str, Any]] = []
     for name, reason in rejected.items():
         item = by_q.get(str(name))
         if not isinstance(item, dict):
             continue
-        choices = item.get("options") if isinstance(item.get("options"), list) else []
-        opened = item.get("open") if isinstance(item.get("open"), dict) else None
-        row: Dict[str, Any] = {
-            "name": str(name),
-            "prompt": str(item.get("explanation") or "").strip(),
-            "error": reason,
-            "options": [dict(opt) for opt in choices if isinstance(opt, dict)],
-        }
-        if opened:
-            row["open"] = dict(opened)
-        rows.append(row)
+        rows.append(_question_row(str(name), item, str(reason)))
+    for name in held:
+        if str(name) in rejected:
+            continue
+        item = by_q.get(str(name))
+        if not isinstance(item, dict):
+            continue
+        rows.append(_question_row(str(name), item, ""))
     return rows
 
 
@@ -1759,20 +1927,31 @@ def _model_clarification(
     history: Sequence[Dict[str, Any]],
     accepted: Mapping[str, Any],
     rejected: Mapping[str, str],
+    outline: str = "",
+    withheld: Optional[Mapping[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """有模型时只出一次引导问句。写到的被拒槽留下，没写到的不补。"""
+    """有模型时只出一次引导问句。被拒或暂扣才叫。写到的槽留下，没写到的不补。"""
 
-    if not rejected:
+    held = withheld if isinstance(withheld, dict) else {}
+    if not rejected and not held:
         return []
     debug = getattr(planner, "_fill_debug_entry", None)
     if not isinstance(debug, dict):
         debug = {}
         planner._fill_debug_entry = debug
     raw = planner.provider.chat(
-        _card_prompt(sentence, history, accepted, rejected, projected)
+        _card_prompt(
+            sentence,
+            history,
+            accepted,
+            rejected,
+            projected,
+            outline=outline,
+            withheld=held,
+        )
     )
     debug["card_protocol"] = str(raw or "")
-    return _parse_card_questions(raw, rejected) or []
+    return _parse_card_questions(raw, rejected, withheld=held) or []
 
 
 def _author_clarification(
@@ -1782,8 +1961,10 @@ def _author_clarification(
     history: Sequence[Dict[str, Any]],
     accepted: Mapping[str, Any],
     rejected: Mapping[str, str],
+    outline: str = "",
+    withheld: Optional[Mapping[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """有拒绝才出卡。没有模型时出弱智卡。有模型时只叫一次出卡。不写槽。"""
+    """有拒绝或暂扣才出卡。没有模型时只在有拒绝时出弱智卡。不写槽。"""
 
     debug = getattr(planner, "_fill_debug_entry", None)
     if not isinstance(debug, dict):
@@ -1796,7 +1977,14 @@ def _author_clarification(
         debug["dumb_card"] = True
         return _dumb_rows(projected, rejected, sentence)
     return _model_clarification(
-        planner, projected, sentence, history, accepted, rejected
+        planner,
+        projected,
+        sentence,
+        history,
+        accepted,
+        rejected,
+        outline=outline,
+        withheld=withheld,
     )
 
 
@@ -1818,11 +2006,17 @@ def _remember_fill_record(
     if mode in {"equal", "weighted"} and not any(item.get("name") == "mode" for item in slots):
         slots.append({"name": "mode", "value": mode, "source": "user"})
     planner._fill_mode = ""
+    withheld_rows = report.get("withheld") if isinstance(report.get("withheld"), dict) else {}
     planner._fill_record = {
         "status": status,
         "slots": slots,
         "questions": [dict(item) for item in questions if isinstance(item, dict)],
         "answers": [dict(item) for item in history if isinstance(item, dict)],
+        "withheld": {
+            str(name): {"value": item.get("value"), "confidence": "pending"}
+            for name, item in withheld_rows.items()
+            if isinstance(item, dict)
+        },
     }
 
 
@@ -1947,6 +2141,9 @@ def _fill_graph(
     )
     for name, raw in list(closed_items.items()):
         _write_element(planner, steps, name, raw)
+    card_rows = getattr(task, "intent_card_replies", None) if task is not None else None
+    intent_card = format_card_replies(card_rows or [], brief=True)
+    outline = str(getattr(planner, "_fill_outline", "") or "")
     cycle = _fill_cycle(
         planner,
         steps,
@@ -1956,6 +2153,8 @@ def _fill_graph(
         revision_query=revision_query,
         model_revision=model_revision,
         held_back=held_back,
+        outline=outline,
+        intent_card=intent_card,
     )
     report = cycle["report"]
     candidates = cycle["candidates"]
@@ -2017,7 +2216,8 @@ def _fill_graph(
         extra_rows = _item_pending_rows(slot)
         if extra_rows:
             item_rows.extend(extra_rows)
-    need_card = bool(rejected) or bool(item_rows)
+    withheld = report.get("withheld") if isinstance(report.get("withheld"), dict) else {}
+    need_card = bool(rejected) or bool(item_rows) or bool(withheld)
     if need_card:
         pending = _author_clarification(
             planner,
@@ -2026,15 +2226,18 @@ def _fill_graph(
             history,
             report.get("accepted") or {},
             rejected,
+            outline=outline,
+            withheld=withheld,
         )
-        if getattr(planner, "provider", None) is None or not rejected:
+        if getattr(planner, "provider", None) is None:
             seen = {str(item.get("name") or "") + ":" + str(item.get("index") or "") for item in pending}
             for row in item_rows:
                 key = str(row.get("name") or "") + ":" + str(row.get("index") or "")
                 if key not in seen:
                     pending.append(row)
         _remember_fill_record(planner, "clarify", report, history, pending)
-        if not pending and not rejected:
+        # 未完成的持仓项也不把原步骤交回去。题目仍只来自这一次出卡协议。
+        if not pending and not rejected and not withheld and not item_rows:
             return steps, extras
         extras["accepted_steps"] = _accepted_snapshot(steps)
         names = []
@@ -2045,13 +2248,24 @@ def _fill_graph(
         if pending:
             lead = pending[0]
             label = str(lead.get("label") or "")
-            detail = str(lead.get("constraint") or lead.get("hint") or "")
-            pieces = [label] if label else []
-            if detail and detail != label:
-                pieces.append(detail)
-            hint = "\n".join(pieces)
+            if label:
+                detail = str(lead.get("constraint") or lead.get("hint") or "")
+                pieces = [label]
+                if detail and detail != label:
+                    pieces.append(detail)
+                hint = "\n".join(pieces)
+            else:
+                hint = str(lead.get("prompt") or "")
         else:
             names = [str(name) for name in rejected]
+            for name in withheld:
+                label = str(name)
+                if label and label not in names:
+                    names.append(label)
+            for row in item_rows:
+                label = str(row.get("name") or "")
+                if label and label not in names:
+                    names.append(label)
             hint = ""
         replaced = [
             planner._make_step(
@@ -2699,25 +2913,27 @@ def _fill_prompt(
     history: Optional[Sequence[Dict[str, Any]]] = None,
     revision_query: str = "",
     accepted: Optional[Mapping[str, Any]] = None,
+    outline: str = "",
+    intent_card: str = "",
 ) -> str:
     """一次协议列出投影槽。开头写明目标和字段含义，再给办事原文和历次澄清。
 
     不再按卡片盖住的槽省略办事原文。修改句另起一行，不写进 ``fill_source``。
+    example 和 constraint 不是值。三处都没有的槽交 null。
     """
 
     lines = [
         _FILL_PREFIX,
-        "Extract only values the user actually named. Do not ask questions. Do not invent or repair a value.",
-        (
-            "Submit a value only when it appears in the task sentence, the revision, "
-            "or a clarification answer. Otherwise submit null. Null means the user did not give one. "
-            "Leave out a slot that is already under Accepted unless the user changed it."
-        ),
+        "Do not ask questions.",
         "enum: legal values. Do not pick one the user did not say.",
         "aliases: use the mapped value only when the user used that word.",
         "format, constraint: what a clear value looks like. Not a value to submit.",
         "example: an illustration. Not a value.",
         "resolve: how the value is stored, such as an exchange code or weights.",
+        "Submit null when the value is in none of the task sentence, the intent-card reply, and the outline.",
+        "Mark a value pending when it is estimated from the outline.",
+        "Mark a value confirmed when the user already wrote it.",
+        "Leave out a slot that is already under Accepted unless the user changed it.",
     ]
     for slot in slots:
         bits = [f"slot: {slot['name']}", f"type={slot.get('type') or 'string'}"]
@@ -2743,17 +2959,24 @@ def _fill_prompt(
     if str(revision_query or "").strip():
         lines.append("Revision: the change in this turn, when present.")
         lines.append(str(revision_query))
+    lines.append("Intent card: the question and the user's reply, when this sentence came from one.")
+    if str(intent_card or "").strip():
+        lines.append(str(intent_card).strip())
+    lines.append("Outline: earlier turns. Use it only to estimate a value, and mark that estimate pending.")
+    if str(outline or "").strip():
+        lines.append(str(outline).strip())
     lines.append(
         "Clarification history: earlier questions and the user's answers. "
-        "error is why that answer was refused. Submit the answer as given. "
-        "Do not replace it with a legal value."
+        "error is why that answer was refused. "
+        "The answer is material to parse again. Split it into slot values. "
+        "Do not submit the answer text unchanged."
     )
     lines.extend(_history_lines(history))
     lines.append("Accepted: values already kept.")
     lines.extend(_accepted_lines(accepted))
     lines.append(
-        "Reply with a JSON object whose keys are the slot names above. "
-        "Use null for a slot the user did not name."
+        "Reply with a JSON object whose keys are the slot names above, plus confidence. "
+        "confidence maps each non-null slot to confirmed or pending."
     )
     return "\n".join(lines)
 
@@ -2792,7 +3015,9 @@ def _read_model_revision(
     projected: Sequence[Dict[str, Any]],
     query: str,
     revision_query: str = "",
-) -> Tuple[Dict[str, Any], str]:
+    outline: str = "",
+    intent_card: str = "",
+) -> Tuple[Dict[str, Any], str, Dict[str, str]]:
     """有模型且没有澄清时的修改句。这一次协议就是候选，不再另叫填槽。
 
     缺键留给质检：已经收下的值不在这里清掉。协议原文交给这一圈的 debug。
@@ -2813,7 +3038,7 @@ def _read_model_revision(
     Returns
     -------
     tuple
-        解析出的槽名到值，以及协议原文。
+        解析出的槽名到值、协议原文，以及槽名到 confirmed 或 pending。
     """
 
     slots = [slot for slot in projected if str(slot.get("name") or "")]
@@ -2825,10 +3050,12 @@ def _read_model_revision(
             None,
             revision_query=revision_query,
             accepted=_shown_accepted(steps, projected),
+            outline=outline,
+            intent_card=intent_card,
         )
     )
     parsed = _parse_model_slots(raw, [str(slot.get("name") or "") for slot in slots]) or {}
-    return parsed, str(raw or "")
+    return parsed, str(raw or ""), _protocol_confidence(raw, parsed)
 
 
 def _parse_json(text: str) -> Optional[Dict[str, Any]]:
@@ -3023,109 +3250,25 @@ def _unresolved_optional_defaults(projected: Sequence[Dict[str, Any]], mentioned
     return found
 
 
-def _source_names_date(digits: str, source: str) -> bool:
-    """对照文本里有没有能收成这同一个八位日期的写法。
-
-    八位本身、去掉分隔符后仍是这八位、``YYYY年M月D日``，以及年份边界
-    （某年到某年的两端、``今年`` 的两端、``到某年`` 的年末、单独某年的两端）
-    算收得成。``过去两年`` 这类说法不算。
-
-    Parameters
-    ----------
-    digits : str
-        已经通过日历检查的八位。
-    source : str
-        对照文本。第四 B 步复查时是步骤上已经写下的那八位，不是用户原句。
-
-    Returns
-    -------
-    bool
-        收得成这同一个日期时为 True。
-    """
-
-    text = str(source or "")
-    if len(digits) != 8 or not text:
-        return False
-    if re.search(rf"(?<!\d){re.escape(digits)}(?!\d)", text):
-        return True
-    for match in re.finditer(r"(20\d{2})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})", text):
-        formed = f"{int(match.group(1)):04d}{int(match.group(2)):02d}{int(match.group(3)):02d}"
-        if formed == digits:
-            return True
-    for match in re.finditer(r"(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", text):
-        formed = f"{int(match.group(1)):04d}{int(match.group(2)):02d}{int(match.group(3)):02d}"
-        if formed == digits:
-            return True
-    return digits in _named_year_bounds(text)
-
-
-def _named_year_bounds(text: str) -> Set[str]:
-    """对照文本里，年份边界已经会写出的八位日期。
-
-    跟市场日期抽取同一套先后：年份区间、``今年``、``到某年`` 只给年末、
-    单独某年给两端。``某年某月`` 不按整年收。
-
-    Parameters
-    ----------
-    text : str
-        对照文本。
-
-    Returns
-    -------
-    set of str
-        这些写法对应的八位。没有则为空集。
-    """
-
-    year_range = re.search(
-        r"(20\d{2})\s*年?\s*(?:[~\-–—]|至|到|to)\s*(20\d{2})\s*年?",
-        text,
-        flags=re.IGNORECASE,
-    )
-    if year_range:
-        first = int(year_range.group(1))
-        second = int(year_range.group(2))
-        if first <= second:
-            return {f"{first:04d}0101", f"{second:04d}1231"}
-        return set()
-    if "今年" in text:
-        year = datetime.date.today().year
-        return {f"{year:04d}0101", f"{year:04d}1231"}
-    end_bound = re.search(
-        r"(?:到|至|until|\bto\b)\s*(20\d{2})\s*年?",
-        text,
-        flags=re.IGNORECASE,
-    )
-    if end_bound is not None and not re.match(r"\s*\d{1,2}\s*月", text[end_bound.end():]):
-        year = int(end_bound.group(1))
-        bare = re.search(r"(20\d{2})\s*年", text)
-        if bare is None or bare.group(1) == end_bound.group(1):
-            return {f"{year:04d}1231"}
-    bare = re.search(r"(20\d{2})\s*年(?!\s*\d{1,2}\s*月)", text)
-    if bare is not None:
-        year = int(bare.group(1))
-        return {f"{year:04d}0101", f"{year:04d}1231"}
-    return set()
-
-
 def accept_yyyymmdd(value: Any, example: str, source: str) -> Optional[str]:
-    """日期槽的唯一校验。收下则返回 ``YYYYMMDD``。
+    """日期槽的合法性。八位且日历合法就返回这八位。
 
-    八位且日历合法之后，对照文本里还要收得成这同一个日期。
-    收不成则 ``None``。第四 B 步复查时对照的是已经写下的那八位。
+    写入还是暂扣看候选上的 confirmed 或 pending，不在这里对照原文。
+    非法日历返回 ``None``。
 
     Parameters
     ----------
     value : any
         解释者交出的值，或这一题的原文。
     example : str
-        卡片上的例子。例子本身不是值；原文写得出这个日期才收下。
+        卡片上的例子。例子本身不是值。
     source : str
-        对照文本。用户原句、卡片原文，或步骤上已经写下的八位。
+        保留给调用方。合法性不再要求这八位出现在对照文本里。
 
     Returns
     -------
     str or None
-        合法且原文收得成的八位日期，否则 ``None``。
+        日历合法的八位日期，否则 ``None``。
     """
 
     raw = "" if value is None else str(value)
@@ -3138,8 +3281,6 @@ def accept_yyyymmdd(value: Any, example: str, source: str) -> Optional[str]:
     try:
         datetime.datetime.strptime(digits, "%Y%m%d")
     except ValueError:
-        return None
-    if not _source_names_date(digits, str(source or "")):
         return None
     return digits
 
@@ -4798,7 +4939,7 @@ def _normalize_code_value(value: Any, query: str) -> Optional[str]:
     found: List[str] = []
     for part in parts:
         code = _reviewed_code(part, query)
-        if not code or not _user_wrote_code(code, query):
+        if not code:
             return None
         if code not in found:
             found.append(code)
@@ -5083,8 +5224,7 @@ def _tag_submitted_item(item: Any, query: str) -> Dict[str, Any]:
     if not code:
         shown = mention or raw_code
         return {"mention": shown, "code": "", "status": "incomplete"}
-    status = "confirmed" if _user_wrote_code(code, query) else "pending"
-    return {"mention": mention, "code": code, "status": status}
+    return {"mention": mention, "code": code, "status": "pending"}
 
 
 def _items_from_submitted(value: Any, query: str, slot: Dict[str, Any]) -> Any:

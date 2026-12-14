@@ -70,13 +70,20 @@ def _plan(query: str, replies: Optional[List[str]] = None):
 
 
 def _with_model(query: str, job: str, payload: Dict[str, Any]):
-    """拆句、分类、填槽三则固定协议。"""
+    """拆句、分类、填槽三则固定协议。没写 confidence 的非空槽记成 confirmed。"""
 
+    body = dict(payload)
+    if "confidence" not in body:
+        body["confidence"] = {
+            key: "confirmed"
+            for key, value in body.items()
+            if key != "mode" and value not in (None, "", [])
+        }
     return _plan(
         query,
         [
             json.dumps({"job": job}, ensure_ascii=False),
-            json.dumps(payload, ensure_ascii=False),
+            json.dumps(body, ensure_ascii=False),
         ],
     )
 
@@ -347,7 +354,7 @@ class TestAi04FillTemplates(unittest.TestCase):
         self.assertNotIn("equal", _blob(bare))
 
     def test_omitted_date_keys_keep_kernel_window(self) -> None:
-        """协议交出的、原文收得成的日期写入；没交的那一端走内核窗口。原文对不上的八位拒绝并清空。"""
+        """协议交出且标成 confirmed 的日期写入；没交的那一端走内核窗口。没标确认度的八位暂扣，不写入。"""
 
         print("\n[TestAi04FillTemplates] 协议日期对照原文")
         window = kernel_window()
@@ -378,7 +385,17 @@ class TestAi04FillTemplates(unittest.TestCase):
         plan = _with_model(
             "读取历史 close 000300.SH",
             "data.read",
-            {**payload, "start": "20240315", "end": "20231231"},
+            {
+                **payload,
+                "start": "20240315",
+                "end": "20231231",
+                "confidence": {
+                    "shares": "confirmed",
+                    "htype_names": "confirmed",
+                    "start": "pending",
+                    "end": "pending",
+                },
+            },
         )
         history = _inputs(plan, "qt.ai.data.history")
         print(" dates not in sentence:", history, "pending:", _pending_names(plan))

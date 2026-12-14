@@ -54,7 +54,7 @@ class TestAiPlannerE(unittest.TestCase):
                         ]
                     }
                 ),
-                json.dumps({"shares": "000300.SH"}),
+                json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
             ]
         )
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(
@@ -86,7 +86,7 @@ class TestAiPlannerE(unittest.TestCase):
                         ]
                     }
                 ),
-                json.dumps({"shares": "000300.SH"}),
+                json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
             ]
         )
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(
@@ -127,7 +127,12 @@ class TestAiPlannerE(unittest.TestCase):
             asked,
             "data.summary",
             replies=[json.dumps(
-                {"shares": "000300.SH", "start": "20241231", "end": "20240101"},
+                {
+                    "shares": "000300.SH",
+                    "start": "20241231",
+                    "end": "20240101",
+                    "confidence": {"shares": "confirmed", "start": "confirmed", "end": "confirmed"},
+                },
                 ensure_ascii=False,
             )],
         )
@@ -153,7 +158,11 @@ class TestAiPlannerE(unittest.TestCase):
             asked,
             "data.summary",
             replies=[json.dumps(
-                {"shares": "000300.SH", "freq": "not_a_freq"},
+                {
+                    "shares": "000300.SH",
+                    "freq": "not_a_freq",
+                    "confidence": {"shares": "confirmed", "freq": "confirmed"},
+                },
                 ensure_ascii=False,
             )],
         )
@@ -205,16 +214,24 @@ class TestAiPlannerE(unittest.TestCase):
                     "names": "cn_gdp",
                     "start": "20240101",
                     "end": "20240131",
+                    "confidence": {"names": "confirmed", "start": "confirmed", "end": "confirmed"},
                 },
                 "please fetch industry for 000001.SZ": {
                     "names": "industry",
                     "shares": "000001.SZ",
+                    "confidence": {"names": "confirmed", "shares": "confirmed"},
                 },
                 "please fetch close for 000300.SH from 20240101 to 20240131": {
                     "htype_names": "close",
                     "shares": "000300.SH",
                     "start": "20240101",
                     "end": "20240131",
+                    "confidence": {
+                        "htype_names": "confirmed",
+                        "shares": "confirmed",
+                        "start": "confirmed",
+                        "end": "confirmed",
+                    },
                 },
             }[query]
             fake = FakeLLMProvider(
@@ -239,7 +256,12 @@ class TestAiPlannerE(unittest.TestCase):
             store = MemoryStore(base_dir=temp_dir)
             asked = "please fetch cn_gdp from 20240101 to 20240131"
             gdp = json.dumps(
-                {"names": "cn_gdp", "start": "20240101", "end": "20240131"},
+                {
+                    "names": "cn_gdp",
+                    "start": "20240101",
+                    "end": "20240131",
+                    "confidence": {"names": "confirmed", "start": "confirmed", "end": "confirmed"},
+                },
                 ensure_ascii=False,
             )
             fake = FakeLLMProvider(
