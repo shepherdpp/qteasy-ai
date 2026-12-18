@@ -355,9 +355,10 @@ class TestAi04FillRows(unittest.TestCase):
         model = inspect.getsource(_model_fill_candidates)
         revision = inspect.getsource(_read_model_revision)
         judge = inspect.getsource(_judge_slots)
+        provider_if = cycle.find("if provider is not None")
+        static_else = cycle.find("else:", provider_if)
         hit = cycle.find("_sentence_slot_hits")
-        model_flag = cycle.find("keep_unmentioned=False")
-        print(" hit after model flag:", hit, model_flag)
+        print(" hit after static else:", hit, static_else)
         print(" benchmark role in cycle:", "_benchmark_role" in cycle)
         print(" old parser in model:", "_parse_model_slots" in model)
         self.assertNotIn("_benchmark_role", cycle)
@@ -368,9 +369,11 @@ class TestAi04FillRows(unittest.TestCase):
         self.assertNotIn("_static_fill_candidates", model)
         self.assertNotIn("_sentence_slot_hits", revision)
         self.assertNotIn("_static_fill_candidates", revision)
-        self.assertIn("_sentence_slot_hits", cycle)
-        self.assertGreater(hit, model_flag)
-        self.assertGreater(model_flag, -1)
+        self.assertNotIn("_sentence_slot_hits", cycle[:static_else])
+        self.assertNotIn("_static_fill_candidates", cycle[:static_else])
+        self.assertIn("_sentence_slot_hits", cycle[static_else:])
+        self.assertGreater(hit, static_else)
+        self.assertGreater(static_else, -1)
 
 
 if __name__ == "__main__":

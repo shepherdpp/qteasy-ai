@@ -283,7 +283,7 @@ class TestSlotIntersection(unittest.TestCase):
         self.assertNotIn("000858.SZ", live)
 
     def test_hs300_beside_holdings_is_not_the_benchmark(self) -> None:
-        """未提及的沪深300 留在持有里。点到并确认时写下基准，后检再从持有拿走。"""
+        """未提及的沪深300 留在持有里。点到并确认时写下基准，这只仍留在持有里。"""
 
         print("\n[TestSlotIntersection] 并列的沪深300")
         sentence = "600519 和 沪深300 做一条等权组合"
@@ -304,8 +304,7 @@ class TestSlotIntersection(unittest.TestCase):
         print(" mentioned shares:", _codes(kline.get("shares")), "benchmark:", portfolio.get("benchmark"))
         self.assertNotIn("benchmark", names)
         self.assertEqual(portfolio.get("benchmark"), "000300.SH")
-        self.assertIn("600519.SH", _codes(kline.get("shares")))
-        self.assertNotIn("000300.SH", _codes(kline.get("shares")))
+        self.assertEqual(_codes(kline.get("shares")), ["600519.SH", "000300.SH"])
 
     def test_protocol_accepts_the_alias_in_the_benchmark_role(self) -> None:
         """行上点到并确认的基准写下，后检再从持有列表拿走。"""

@@ -112,7 +112,7 @@ class TestAi04CommitFourNames(unittest.TestCase):
     """四只公司名不能靠只剩沪深300 的可确认计划过关。"""
 
     def test_four_company_names_are_not_confirmed(self) -> None:
-        """协议按项交出的代码保持未确认；权重列表留在不可执行的快照上。"""
+        """协议按项交出的代码保持未确认；权重列表留在暂扣里，不写上快照。"""
 
         print("\n[TestAi04CommitFourNames] 四只公司名按项提交")
         plan, _provider = _plan(
@@ -151,8 +151,15 @@ class TestAi04CommitFourNames(unittest.TestCase):
         benchmark = portfolio.get("benchmark")
         bench_code = benchmark.get("code") if isinstance(benchmark, dict) else benchmark
         print(" benchmark code:", bench_code)
+        withheld = ((plan.assumptions or {}).get("fill_record") or {}).get("withheld") or {}
+        print(" withheld weights:", withheld.get("weights"))
         self.assertFalse(bench_code)
-        self.assertEqual(list(portfolio.get("weights") or []), [0.25, 0.25, 0.25, 0.25])
+        self.assertEqual(list(portfolio.get("weights") or []), [])
+        self.assertEqual(
+            (withheld.get("weights") or {}).get("value"),
+            [0.25, 0.25, 0.25, 0.25],
+        )
+        self.assertEqual((withheld.get("weights") or {}).get("confidence"), "pending")
         self.assertEqual(portfolio.get("mode"), "weighted")
         self.assertNotEqual(shares, "000300.SH")
         self.assertNotIn("asset_type", kline)

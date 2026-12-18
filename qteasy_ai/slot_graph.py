@@ -1283,6 +1283,334 @@ def _judge_slots(
     return {"accepted": accepted, "rejected": rejected, "withheld": withheld}
 
 
+def _cells_for_slots(
+    projected: Sequence[Dict[str, Any]],
+    candidates: Mapping[str, Any],
+    mentioned: Set[str],
+    confidence: Mapping[str, str],
+    quotes: Optional[Mapping[str, str]],
+) -> Dict[str, Dict[str, Any]]:
+    """投影上每一格一包。没提及的格子是空值。"""
+
+    known = quotes if isinstance(quotes, Mapping) else {}
+    cells: Dict[str, Dict[str, Any]] = {}
+    for slot in projected:
+        name = str(slot.get("name") or "")
+        if not name:
+            continue
+        if name in mentioned:
+            cells[name] = {
+                "value": candidates.get(name),
+                "mentioned": True,
+                "certainty": str((confidence or {}).get(name) or ""),
+                "quote": str(known.get(name) or "") if name in known else "",
+            }
+        else:
+            cells[name] = {"value": None, "mentioned": False, "certainty": "", "quote": ""}
+    return cells
+
+
+def _quote_map(
+    projected: Sequence[Dict[str, Any]],
+    quotes: Mapping[str, str],
+) -> Dict[str, str]:
+    """每一格的原文。没有这一行时放空串。"""
+
+    found: Dict[str, str] = {}
+    for slot in projected:
+        name = str(slot.get("name") or "")
+        if not name:
+            continue
+        found[name] = str(quotes.get(name) or "") if name in quotes else ""
+    return found
+
+
+def _assemble_qc_input(
+    projected: Sequence[Dict[str, Any]],
+    steps: Sequence[Any],
+    cells: Mapping[str, Mapping[str, Any]],
+    quotes: Optional[Mapping[str, str]],
+    keep_unmentioned: bool,
+    sentence: str,
+    history: Sequence[Dict[str, Any]],
+    held_back: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """把已经收成的格子和步骤快照放进同一份质检输入。"""
+
+    snapshot: Dict[str, Any] = {}
+    packed: Dict[str, Dict[str, Any]] = {}
+    for slot in projected:
+        name = str(slot.get("name") or "")
+        if not name:
+            continue
+        snapshot[name] = _read_input(steps, name)
+        cell = cells.get(name) if isinstance(cells, Mapping) else None
+        if isinstance(cell, Mapping) and cell.get("mentioned") is True:
+            packed[name] = {
+                "value": cell.get("value"),
+                "mentioned": True,
+                "certainty": str(cell.get("certainty") or ""),
+                "quote": str(cell.get("quote") or ""),
+            }
+        else:
+            packed[name] = {"value": None, "mentioned": False, "certainty": "", "quote": ""}
+    return {
+        "projected": projected,
+        "steps": steps,
+        "steps_snapshot": snapshot,
+        "cells": packed,
+        "quotes": quotes,
+        "keep_unmentioned": bool(keep_unmentioned),
+        "sentence": sentence,
+        "history": history,
+        "held_back": held_back,
+    }
+
+
+def _candidates_from_cells(
+    cells: Mapping[str, Mapping[str, Any]],
+) -> Tuple[Dict[str, Any], Set[str], Dict[str, str]]:
+    """从格子包还原单格判断要用的候选、提及和确认程度。"""
+
+    candidates: Dict[str, Any] = {}
+    mentioned: Set[str] = set()
+    confidence: Dict[str, str] = {}
+    for name, cell in cells.items():
+        if not isinstance(cell, Mapping) or cell.get("mentioned") is not True:
+            continue
+        key = str(name)
+        mentioned.add(key)
+        candidates[key] = cell.get("value")
+        confidence[key] = str(cell.get("certainty") or "")
+    return candidates, mentioned, confidence
+
+
+_PROSPECTIVE_UNAVAILABLE = object()
+
+
+def _prospective_value(name: str, report: Mapping[str, Any], snapshot: Mapping[str, Any]) -> Any:
+    """这一格此刻用来做跨槽比较的值。持有暂扣时返回专用哨兵。"""
+
+    rejected = report.get("rejected") if isinstance(report.get("rejected"), dict) else {}
+    if name in rejected:
+        return None
+    accepted = report.get("accepted") if isinstance(report.get("accepted"), dict) else {}
+    item = accepted.get(name) if isinstance(accepted, dict) else None
+    if isinstance(item, dict):
+        return item.get("value")
+    withheld = report.get("withheld") if isinstance(report.get("withheld"), dict) else {}
+    if name == "shares" and name in withheld and name not in accepted:
+        return _PROSPECTIVE_UNAVAILABLE
+    if name not in snapshot:
+        return None
+    value = snapshot.get(name)
+    if value in (None, "", []):
+        return None
+    return value
+
+
+def _prospective_filled(
+    projected: Sequence[Dict[str, Any]],
+    report: Mapping[str, Any],
+    snapshot: Mapping[str, Any],
+) -> Dict[str, bool]:
+    """用拟定值判断哪些格子已经填上。哨兵算未填。"""
+
+    filled: Dict[str, bool] = {}
+    for slot in projected:
+        name = str(slot.get("name") or "")
+        if not name:
+            continue
+        value = _prospective_value(name, report, snapshot)
+        if value is _PROSPECTIVE_UNAVAILABLE or value in (None, "", []):
+            filled[name] = False
+            continue
+        if slot.get("element"):
+            filled[name] = _element_complete(slot, value)
+        else:
+            filled[name] = True
+    return filled
+
+
+def _confirmed_codes_of(holding: Any) -> List[str]:
+    """已确认的持有代码。项列表只计确认项，字符串按逗号拆。"""
+
+    if holding is _PROSPECTIVE_UNAVAILABLE or holding in (None, "", []):
+        return []
+    items = _as_item_list(holding)
+    if items:
+        return [
+            str(item.get("code") or "")
+            for item in items
+            if str(item.get("status") or "") == "confirmed" and item.get("code")
+        ]
+    return _split_codes(holding)
+
+
+def _benchmark_code_of(value: Any) -> str:
+    """拟定基准上的已确认代码。空值和哨兵都没有代码。"""
+
+    if value is _PROSPECTIVE_UNAVAILABLE or value in (None, "", []):
+        return ""
+    return _confirmed_benchmark_code(value)
+
+
+def _rule_any_of(
+    report: Dict[str, Any],
+    snapshot: Mapping[str, Any],
+    projected: Sequence[Dict[str, Any]],
+    submitted: Set[str],
+    planner: Any = None,
+    steps: Optional[Sequence[Any]] = None,
+) -> None:
+    """一组里每一格都空，才把槽名写入拒绝。已有拒因的不改。"""
+
+    del submitted
+    if planner is None or steps is None:
+        return
+    filled = _prospective_filled(projected, report, snapshot)
+    opened = _open_any_of_names(planner, steps, projected, filled)
+    rejected = report.setdefault("rejected", {})
+    accepted = report.get("accepted") if isinstance(report.get("accepted"), dict) else {}
+    for name in opened:
+        if name in rejected:
+            continue
+        slot = next((item for item in projected if str(item.get("name") or "") == name), None)
+        rejected[name] = _reject_reason(slot or {"name": name}, "")
+        if isinstance(accepted, dict):
+            accepted.pop(name, None)
+
+
+def _rule_weight_count(
+    report: Dict[str, Any],
+    snapshot: Mapping[str, Any],
+    projected: Sequence[Dict[str, Any]],
+    submitted: Set[str],
+    planner: Any = None,
+    steps: Optional[Sequence[Any]] = None,
+) -> None:
+    """权重只数和已确认持有不同时拒绝权重。持有暂扣时改为暂扣。"""
+
+    del projected, submitted, planner, steps
+    holding = _prospective_value("shares", report, snapshot)
+    accepted = report.setdefault("accepted", {})
+    if holding is _PROSPECTIVE_UNAVAILABLE:
+        if isinstance(accepted, dict) and isinstance(accepted.get("weights"), dict):
+            item = accepted.pop("weights")
+            withheld = report.setdefault("withheld", {})
+            withheld["weights"] = {"value": item.get("value"), "confidence": "pending"}
+        return
+    codes = _confirmed_codes_of(holding)
+    bench = _benchmark_code_of(_prospective_value("benchmark", report, snapshot))
+    if bench:
+        codes = [code for code in codes if code.upper() != bench.upper()]
+    weights = _as_weight_list(_prospective_value("weights", report, snapshot))
+    if not codes or not weights or len(codes) == len(weights):
+        return
+    if not isinstance(accepted, dict) or "weights" not in accepted:
+        return
+    accepted.pop("weights", None)
+    rejected = report.setdefault("rejected", {})
+    rejected["weights"] = "Weight count does not match the holdings."
+
+
+def _rule_mixed_asset(
+    report: Dict[str, Any],
+    snapshot: Mapping[str, Any],
+    projected: Sequence[Dict[str, Any]],
+    submitted: Set[str],
+    planner: Any = None,
+    steps: Optional[Sequence[Any]] = None,
+) -> None:
+    """混合股票和指数时，非空的资产类型写入拒绝。"""
+
+    del projected, submitted, planner, steps
+    holding = _prospective_value("shares", report, snapshot)
+    if holding is _PROSPECTIVE_UNAVAILABLE:
+        return
+    codes = _confirmed_codes_of(holding)
+    bench = _benchmark_code_of(_prospective_value("benchmark", report, snapshot))
+    if bench and bench.upper() not in {code.upper() for code in codes}:
+        codes.append(bench)
+    if not _mixed_equity_index(codes):
+        return
+    asset = _prospective_value("asset_type", report, snapshot)
+    if asset is _PROSPECTIVE_UNAVAILABLE:
+        return
+    if not str(asset or "").strip():
+        return
+    accepted = report.get("accepted") if isinstance(report.get("accepted"), dict) else {}
+    if "asset_type" not in accepted:
+        return
+    accepted.pop("asset_type", None)
+    rejected = report.setdefault("rejected", {})
+    rejected["asset_type"] = "A mixed stock and index list only allows an empty asset type."
+
+
+def _rule_same_history_column(
+    report: Dict[str, Any],
+    snapshot: Mapping[str, Any],
+    projected: Sequence[Dict[str, Any]],
+    submitted: Set[str],
+    planner: Any = None,
+    steps: Optional[Sequence[Any]] = None,
+) -> None:
+    """同名历史列拒提交集合里靠后的那一格。"""
+
+    del planner, steps
+    values: Dict[str, Any] = {}
+    for slot in projected:
+        if str(slot.get("resolve") or "") != "column":
+            continue
+        name = str(slot.get("name") or "")
+        if name:
+            values[name] = _prospective_value(name, report, snapshot)
+    errors = reject_same_history_column(projected, set(submitted), values)
+    accepted = report.get("accepted") if isinstance(report.get("accepted"), dict) else {}
+    rejected = report.setdefault("rejected", {})
+    for name, reason in errors.items():
+        if name in rejected:
+            continue
+        rejected[str(name)] = str(reason)
+        if isinstance(accepted, dict):
+            accepted.pop(str(name), None)
+
+
+_CROSS_SLOT_RULES = (
+    _rule_any_of,
+    _rule_weight_count,
+    _rule_mixed_asset,
+    _rule_same_history_column,
+)
+
+
+def _inspect_fill(packet: Mapping[str, Any]) -> Dict[str, Any]:
+    """单格结论之后按固定顺序跑规则表。只改这份报告。"""
+
+    projected = list(packet.get("projected") or [])
+    steps = packet.get("steps") or []
+    cells = packet.get("cells") if isinstance(packet.get("cells"), Mapping) else {}
+    candidates, mentioned, confidence = _candidates_from_cells(cells)
+    report = _judge_slots(
+        projected,
+        steps,
+        candidates,
+        mentioned,
+        str(packet.get("sentence") or ""),
+        list(packet.get("history") or []),
+        packet.get("held_back") if isinstance(packet.get("held_back"), dict) else None,
+        confidence,
+        quotes=packet.get("quotes") if isinstance(packet.get("quotes"), Mapping) else None,
+        keep_unmentioned=bool(packet.get("keep_unmentioned")),
+    )
+    snapshot = packet.get("steps_snapshot") if isinstance(packet.get("steps_snapshot"), Mapping) else {}
+    submitted = set((report.get("accepted") or {}).keys())
+    planner = packet.get("planner")
+    for rule in _CROSS_SLOT_RULES:
+        rule(report, snapshot, projected, submitted, planner, steps)
+    return report
+
+
 def _apply_judged(
     planner: Any,
     steps: Sequence[Any],
@@ -1498,6 +1826,41 @@ def _standalone_closed(slot: Dict[str, Any], text: str) -> str:
     return ""
 
 
+def _benchmark_token_span(text: str) -> Optional[Tuple[int, int]]:
+    """基准短语里那一段代码或别名的位置。没有短语时返回 None。"""
+
+    match = _BENCHMARK_PHRASE.search(str(text or ""))
+    if match is None:
+        return None
+    for index in range(1, (match.lastindex or 0) + 1):
+        if match.group(index):
+            return match.span(index)
+    return None
+
+
+def _codes_outside_benchmark_phrase(text: str) -> Optional[List[str]]:
+    """基准短语以外的持有代码。没有基准短语时返回 None。"""
+
+    span = _benchmark_token_span(text)
+    if span is None:
+        return None
+    found: List[str] = []
+    for pos, kind, token in _symbol_tokens(text):
+        if span[0] <= pos < span[1]:
+            continue
+        if kind == "bare":
+            code, reason = _resolve_bare(token, text, pos)
+            if reason or not code:
+                return None
+        else:
+            code = _as_share_code(token)
+            if not code or _suffix_conflict(code):
+                return None
+        if code not in found:
+            found.append(code)
+    return found
+
+
 def _sentence_slot_hits(
     planner: Any,
     projected: Sequence[Dict[str, Any]],
@@ -1555,6 +1918,9 @@ def _sentence_slot_hits(
             for part in str(commit_values.get("shares") or "").split(",")
             if part
         ]
+        outside = _codes_outside_benchmark_phrase(text)
+        if outside is not None:
+            parts = outside
         if parts:
             for name in share_names:
                 mentioned.add(name)
@@ -1651,8 +2017,9 @@ def _fill_cycle(
     held_back: Optional[Dict[str, Any]] = None,
     outline: str = "",
     intent_card: str = "",
+    confirmed: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """一圈只出一次候选，再质检一次。有模型时不从原句抽槽。"""
+    """一圈只出一次候选。两臂收成格子后，只装配并质检一次。"""
 
     provider = getattr(planner, "provider", None)
     open_rows = _open_slot_answers(history)
@@ -1670,6 +2037,10 @@ def _fill_cycle(
             intent_card=intent_card,
         )
         source = "model"
+        candidates, mentioned, quotes, confidence = _mentioned_rows(rows)
+        cells = _cells_for_slots(projected, candidates, mentioned, confidence, quotes)
+        quote_map: Optional[Dict[str, str]] = _quote_map(projected, quotes)
+        keep_unmentioned = False
     elif provider is not None:
         rows, protocol = _model_fill_candidates(
             planner,
@@ -1682,23 +2053,12 @@ def _fill_cycle(
             intent_card=intent_card,
         )
         source = "model"
+        candidates, mentioned, quotes, confidence = _mentioned_rows(rows)
+        cells = _cells_for_slots(projected, candidates, mentioned, confidence, quotes)
+        quote_map = _quote_map(projected, quotes)
+        keep_unmentioned = False
     else:
         candidates, source, protocol = _static_fill_candidates(sentence, history)
-    if source == "model":
-        candidates, mentioned, quotes, confidence = _mentioned_rows(rows)
-        report = _judge_slots(
-            projected,
-            steps,
-            candidates,
-            mentioned,
-            source_text,
-            history,
-            held_back,
-            confidence,
-            quotes=quotes,
-            keep_unmentioned=False,
-        )
-    else:
         touched, extracted = _sentence_slot_hits(planner, projected, source_text)
         for name, value in extracted.items():
             if value in (None, "", []):
@@ -1710,21 +2070,31 @@ def _fill_cycle(
         for name in open_rows:
             mentioned.add(str(name))
         if source == "template":
-            for key, value in candidates.items():
+            for key, value in list(candidates.items()):
                 if str(key) == "mode" or value in (None, "", []):
                     continue
                 mentioned.add(str(key))
+            for name, raw in list((confirmed or {}).items()):
+                if name not in candidates or candidates.get(name) == raw:
+                    continue
+                candidates.pop(name, None)
+                mentioned.discard(str(name))
         confidence = _static_confidence(candidates, source_text)
-        report = _judge_slots(
-            projected,
-            steps,
-            candidates,
-            mentioned,
-            source_text,
-            history,
-            held_back,
-            confidence,
-        )
+        cells = _cells_for_slots(projected, candidates, mentioned, confidence, None)
+        quote_map = None
+        keep_unmentioned = True
+    packet = _assemble_qc_input(
+        projected,
+        steps,
+        cells,
+        quote_map,
+        keep_unmentioned,
+        source_text,
+        history,
+        held_back,
+    )
+    packet["planner"] = planner
+    report = _inspect_fill(packet)
     rejected = report.get("rejected") if isinstance(report.get("rejected"), dict) else {}
     for name, row in open_rows.items():
         reason = str(rejected.get(name) or "")
@@ -2249,57 +2619,14 @@ def _fill_graph(
         held_back=held_back,
         outline=outline,
         intent_card=intent_card,
+        confirmed=confirmed,
     )
     report = cycle["report"]
     candidates = cycle["candidates"]
-    confirmed_now = _confirmed_values(session)
-    accepted_now = report.get("accepted")
-    if isinstance(accepted_now, dict):
-        from_template = str((cycle.get("debug") or {}).get("candidate_source") or "") == "template"
-        for name, raw in confirmed_now.items():
-            item = accepted_now.get(name)
-            if from_template and name in candidates and isinstance(item, dict) and item.get("value") != raw:
-                accepted_now.pop(name, None)
     _apply_judged(planner, steps, projected, report, candidates)
     _seal_elements(planner, steps, projected, closed_items)
-    _drop_accepted_benchmark(steps, projected)
-    _refresh_shares_after_benchmark_drop(planner, steps, projected, report)
-    judged_rejected = report.get("rejected")
-    if not isinstance(judged_rejected, dict):
-        judged_rejected = {}
-        report["rejected"] = judged_rejected
-    for name in _open_any_of_names(planner, steps, projected):
-        if name in judged_rejected:
-            continue
-        slot = next((item for item in projected if str(item.get("name") or "") == name), None)
-        judged_rejected[name] = _reject_reason(slot or {"name": name}, "")
-        _clear_slot(planner, steps, name)
-    for step in steps:
-        if step.skill_name != _PORTFOLIO_SKILL or not isinstance(step.inputs, dict):
-            continue
-        normalize_portfolio_weight(step.inputs)
-    rejected = dict(report.get("rejected") or {})
-    for name in _reject_weight_count(steps):
-        rejected.setdefault(name, "Weight count does not match the holdings.")
-        _clear_slot(planner, steps, name)
-    if _mixed_asset_value(steps, candidates if isinstance(candidates, dict) else {}):
-        rejected["asset_type"] = "A mixed stock and index list only allows an empty asset type."
-        _clear_slot(planner, steps, "asset_type")
-        for slot in projected:
-            if str(slot.get("name") or "") != "asset_type":
-                continue
-            slot["enum"] = []
-            slot["vocabulary"] = []
-            slot["aliases"] = {}
-    same_column = reject_same_history_column(projected, set(report.get("accepted") or {}), steps, planner)
-    for name, reason in same_column.items():
-        rejected.setdefault(str(name), str(reason))
-        _clear_slot(planner, steps, str(name))
-    accepted = report.get("accepted")
-    if isinstance(accepted, dict):
-        for name in rejected:
-            accepted.pop(str(name), None)
-    report["rejected"] = rejected
+    _store_weight_form(steps, report)
+    rejected = report.get("rejected") if isinstance(report.get("rejected"), dict) else {}
     defaults = {
         str(name): "default"
         for name, item in (report.get("accepted") or {}).items()
@@ -3444,20 +3771,29 @@ def _any_of_member_names(planner: Any, steps: Sequence[Any]) -> Set[str]:
     return names
 
 
-def _open_any_of_names(planner: Any, steps: Sequence[Any], projected: Sequence[Dict[str, Any]]) -> Set[str]:
+def _open_any_of_names(
+    planner: Any,
+    steps: Sequence[Any],
+    projected: Sequence[Dict[str, Any]],
+    filled: Optional[Mapping[str, bool]] = None,
+) -> Set[str]:
     """一组里每一个都还空着时，这些槽名要追问。
 
     带缺省的选填槽不因此入题。用户提到了却没有合法值时，另由 force 出题。
+    ``filled`` 给出时用这份已填对照，不读投影槽上的 ``filled``。
     """
 
-    filled = {str(slot.get("name") or ""): bool(slot.get("filled")) for slot in projected}
+    if filled is None:
+        filled_map = {str(slot.get("name") or ""): bool(slot.get("filled")) for slot in projected}
+    else:
+        filled_map = filled
     by_name = {str(slot.get("name") or ""): slot for slot in projected}
     opened: Set[str] = set()
     for step in steps:
         if getattr(step, "skill_name", "") == "qt.ai.system.fallback":
             continue
         for group in _any_of_groups(planner, step.skill_name):
-            if not all(not filled.get(name) for name in group):
+            if not all(not filled_map.get(name) for name in group):
                 continue
             for name in group:
                 slot = by_name.get(name) or {}
@@ -3608,13 +3944,13 @@ def _reject_reason(slot: Dict[str, Any], raw: Any) -> str:
 def reject_same_history_column(
     projected: Sequence[Dict[str, Any]],
     submitted: Set[str],
-    steps: Sequence[Any],
-    planner: Any,
+    values: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, str]:
-    """两格历史列名相同则拒这一次提交的那一格。
+    """两格历史列名相同则返回要拒的那一格。不写步骤，不改投影槽。
 
     同一句里两格一起交时，按投影顺序拒后面那一格。前面已经合法的那一格不动。
     只提交了其中一格、且与另一格相同，拒的是这一次提交的那一格。
+    ``values`` 给出时用这份拟定列值，否则读投影槽上的 ``value``。
 
     Parameters
     ----------
@@ -3622,10 +3958,8 @@ def reject_same_history_column(
         投影槽，顺序即投影顺序。
     submitted : set of str
         这一次提交写过的槽名。
-    steps : sequence
-        当前步骤。被拒的那一格从输入里清掉。
-    planner : Planner
-        用来按 schema 找到该槽所在的步骤。
+    values : mapping, optional
+        槽名到拟定列值。缺省时读投影槽。
 
     Returns
     -------
@@ -3635,11 +3969,18 @@ def reject_same_history_column(
 
     columns = [slot for slot in projected if str(slot.get("resolve") or "") == "column"]
     grouped: Dict[str, List[Dict[str, Any]]] = {}
+    texts: Dict[str, str] = {}
     for slot in columns:
-        value = str(slot.get("value") or "").strip()
-        if not value:
+        name = str(slot.get("name") or "")
+        if values is not None and name in values:
+            raw = values[name]
+        else:
+            raw = slot.get("value")
+        text = "" if raw is _PROSPECTIVE_UNAVAILABLE else str(raw or "").strip()
+        texts[name] = text
+        if not text:
             continue
-        grouped.setdefault(value.casefold(), []).append(slot)
+        grouped.setdefault(text.casefold(), []).append(slot)
     errors: Dict[str, str] = {}
     for group in grouped.values():
         if len(group) < 2:
@@ -3649,14 +3990,8 @@ def reject_same_history_column(
             continue
         victim = named[-1] if len(named) > 1 else named[0]
         name = str(victim.get("name") or "")
-        shown = str(victim.get("value") or "")
+        shown = texts.get(name) or ""
         errors[name] = f"{shown!r} must differ; it is the same history column as another field."
-        victim["filled"] = False
-        victim["value"] = None
-        for step in steps:
-            schema = _step_fields(step, _schema(planner, step.skill_name))
-            if name in schema and isinstance(step.inputs, dict):
-                step.inputs.pop(name, None)
     return errors
 
 
@@ -4880,20 +5215,6 @@ def _mixed_equity_index(codes: Sequence[str]) -> bool:
     return has_index and has_other
 
 
-def _mixed_asset_value(steps: Sequence[Any], candidates: Mapping[str, Any]) -> str:
-    """混合代码上写出的资产类型。空着就不是冲突。"""
-
-    if not _mixed_equity_index(portfolio_fetch_codes(steps)):
-        return ""
-    raw = candidates.get("asset_type")
-    if raw in (None, "", []):
-        raw = _read_input(steps, "asset_type")
-    text = str(raw or "").strip().upper()
-    if text in {"E", "IDX"}:
-        return text
-    return ""
-
-
 def _pad_weights(shares: Sequence[str], benchmark: str, weights: Sequence[float]) -> List[float]:
     """按并完之后的顺序，在基准下标补 0。长度对不上就保持原列表。"""
 
@@ -5651,87 +5972,6 @@ def _seal_elements(
 
 
 
-def _without_code(value: Any, code: str) -> Any:
-    """从持有列表里拿掉已经收下的那一只基准。其它项不动。"""
-
-    wanted = str(code or "").upper()
-    if not wanted:
-        return value
-    if isinstance(value, str):
-        parts = [part for part in value.split(",") if part and part.upper() != wanted]
-        return ",".join(parts)
-    if isinstance(value, list):
-        kept: List[Any] = []
-        for item in value:
-            if isinstance(item, dict):
-                if str(item.get("code") or "").upper() == wanted:
-                    continue
-            elif str(item or "").upper() == wanted:
-                continue
-            kept.append(item)
-        return kept
-    return value
-
-
-def _refresh_shares_after_benchmark_drop(
-    planner: Any,
-    steps: Sequence[Any],
-    projected: Sequence[Dict[str, Any]],
-    report: Dict[str, Any],
-) -> None:
-    """接受记录改用拿走基准后的持有列表。列表空了就只澄清这一格。"""
-
-    accepted = report.get("accepted")
-    if not isinstance(accepted, dict) or "shares" not in accepted:
-        return
-    slot = next((item for item in projected if str(item.get("name") or "") == "shares"), None)
-    if not isinstance(slot, dict) or not slot.get("element"):
-        return
-    value = _read_input(steps, "shares")
-    item = accepted.get("shares")
-    if isinstance(item, dict):
-        item["value"] = value
-    if _element_complete(slot, value):
-        slot["value"] = value
-        slot["filled"] = True
-        return
-    slot["value"] = value if value not in (None, "") else None
-    slot["filled"] = False
-    if value in (None, "", []):
-        rejected = report.get("rejected")
-        if not isinstance(rejected, dict):
-            rejected = {}
-            report["rejected"] = rejected
-        rejected.setdefault("shares", _reject_reason(slot, ""))
-        _clear_slot(planner, steps, "shares")
-        slot["value"] = None
-
-
-def _drop_accepted_benchmark(steps: Sequence[Any], projected: Sequence[Dict[str, Any]]) -> None:
-    """已经写下的基准代码离开持有列表。没有收下基准时不改持有。"""
-
-    code = ""
-    for step in steps:
-        if getattr(step, "skill_name", "") != _PORTFOLIO_SKILL:
-            continue
-        code = _confirmed_benchmark_code((getattr(step, "inputs", None) or {}).get("benchmark"))
-        if code:
-            break
-    if not code:
-        return
-    for step in steps:
-        if getattr(step, "skill_name", "") == _PORTFOLIO_SKILL:
-            continue
-        inputs = getattr(step, "inputs", None)
-        if not isinstance(inputs, dict) or "shares" not in inputs:
-            continue
-        inputs["shares"] = _without_code(inputs.get("shares"), code)
-    for slot in projected:
-        if str(slot.get("name") or "") != "shares":
-            continue
-        slot["value"] = _without_code(slot.get("value"), code)
-
-
 def _confirmed_benchmark_code(value: Any) -> str:
     """从基准项取出已确认的 code。字符串只在还没包成项时用。"""
 
@@ -5852,18 +6092,25 @@ def _held_codes(steps: Sequence[Any]) -> List[str]:
     return codes
 
 
-def _reject_weight_count(steps: Sequence[Any]) -> Set[str]:
-    """权重只数和已确认持仓不一致时清掉权重。基准不计入。"""
+def _store_weight_form(steps: Sequence[Any], report: Mapping[str, Any]) -> None:
+    """按已经定稿的报告存放权重。不改报告，不再比较只数。"""
 
-    weights: List[float] = []
-    for step in steps:
-        if step.skill_name == _PORTFOLIO_SKILL:
-            weights = _as_weight_list((step.inputs or {}).get("weights"))
-    held = _held_codes(steps)
-    if weights and held and len(weights) != len(held):
+    rejected = report.get("rejected") if isinstance(report.get("rejected"), dict) else {}
+    accepted = report.get("accepted") if isinstance(report.get("accepted"), dict) else {}
+    if "weights" in rejected:
         _clear_weight_mode(steps)
-        return {"weights"}
-    return set()
+        return
+    item = accepted.get("weights")
+    if not isinstance(item, dict):
+        return
+    value = item.get("value")
+    if isinstance(value, (list, tuple)) and not isinstance(value, (str, bytes)):
+        for step in steps:
+            if getattr(step, "skill_name", "") != _PORTFOLIO_SKILL:
+                continue
+            inputs = getattr(step, "inputs", None)
+            if isinstance(inputs, dict):
+                normalize_portfolio_weight(inputs)
 
 
 def _clear_weight_mode(steps: Sequence[Any]) -> None:

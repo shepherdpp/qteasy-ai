@@ -431,17 +431,20 @@ class TestAi04B1HoldCompare(unittest.TestCase):
         self.assertNotIn('"rows"', blob)
 
     def test_kline_shares_and_one_png(self) -> None:
-        """问句里的代码只进 K 线。默认链归一化有数，出图一张且不交互。"""
+        """问句里的代码进 K 线。基准短语不写进持有，取数并集仍含基准。默认链归一化有数，出图一张且不交互。"""
 
         print("\n[TestAi04B1] 取数代码与一张 PNG")
         plan = self.planner.build_plan(_GOLD_TAG, mode="plan")
         shares = plan.steps[0].inputs.get("shares") or []
         plot_shares = plan.steps[3].inputs.get("shares")
-        print(" kline shares:", shares)
+        codes = [item.get("code") for item in shares]
+        print(" kline shares:", codes)
         print(" plot shares:", plot_shares)
-        self.assertEqual([item.get("code") for item in shares], ["000001.SZ", "000002.SZ"])
+        self.assertEqual(codes, ["000001.SZ", "000002.SZ"])
         from qteasy_ai.slot_graph import portfolio_fetch_codes
-        self.assertIn("000300.SH", portfolio_fetch_codes(plan.steps))
+        fetched = portfolio_fetch_codes(plan.steps)
+        print(" fetch codes:", fetched)
+        self.assertEqual(fetched, ["000001.SZ", "000002.SZ", "000300.SH"])
         self.assertEqual(plan.steps[0].skill_name, "qt.ai.data.kline")
         self.assertIn(plot_shares, (None, ""))
 

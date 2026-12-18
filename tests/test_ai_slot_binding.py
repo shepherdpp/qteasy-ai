@@ -28,6 +28,7 @@ from qteasy_ai.slot_graph import (
     _exact_sentence_candidates,
     _fill_graph,
     _project,
+    asset_type_spec,
     fetch_call_shares,
     kernel_window,
     portfolio_fetch_codes,
@@ -536,7 +537,7 @@ class TestMixedAssetType(unittest.TestCase):
         self.assertNotEqual(portfolio.inputs.get("benchmark_output"), "tag_along")
 
     def test_written_e_on_mixed_codes_is_clarified(self) -> None:
-        """混合代码上写出 E 时只澄清这一格，选项里没有 E 和 IDX。"""
+        """混合代码上写出 E 时只澄清这一格。拒因是混合列表，枚举仍是合同原样。"""
 
         print("\n[TestMixedAssetType] 混合代码拒绝 E")
         from qteasy_ai.intents.recipes import _hold_compare_steps
@@ -547,11 +548,14 @@ class TestMixedAssetType(unittest.TestCase):
         filled, extras = _fill_graph(planner, steps, sentence, None, "")
         pending = (extras.get("clarification") or {}).get("pending") or []
         row = next(item for item in pending if isinstance(item, dict) and item.get("name") == "asset_type")
-        print(" pending:", _pending_names(extras), "enum:", row.get("enum"))
+        print(" pending:", _pending_names(extras), "enum:", row.get("enum"), "error:", row.get("error"))
         print(" visible:", [step.skill_name for step in filled])
         self.assertEqual(filled[0].skill_name, "qt.ai.system.fallback")
-        self.assertNotIn("E", row.get("enum") or [])
-        self.assertNotIn("IDX", row.get("enum") or [])
+        self.assertEqual(
+            row.get("error"),
+            "A mixed stock and index list only allows an empty asset type.",
+        )
+        self.assertEqual(row.get("enum"), asset_type_spec()["enum"])
         self.assertNotIn("asset_type", filled[0].inputs)
 
 
