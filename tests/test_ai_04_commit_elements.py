@@ -11,6 +11,8 @@
 import json
 import tempfile
 import unittest
+
+from tests.fill_protocol import fill_protocol
 from typing import Any, Dict, List
 
 from qteasy_ai.app import QteasyAssistant, build_default_registry
@@ -172,7 +174,7 @@ class TestAi04CommitElements(unittest.TestCase):
             [
                 json.dumps({"task": sentence, "question": ""}, ensure_ascii=False),
                 json.dumps({"job": "research.hold_compare"}),
-                json.dumps(protocol),
+                fill_protocol(protocol),
             ]
         ).build_plan(sentence, mode="plan")
         kline = _snap(plan, "qt.ai.data.kline")
@@ -187,8 +189,26 @@ class TestAi04CommitElements(unittest.TestCase):
             [
                 json.dumps({"task": _QUERY, "question": ""}, ensure_ascii=False),
                 json.dumps({"job": "research.hold_compare"}),
-                json.dumps(_PROTOCOL),
-                json.dumps(_PROTOCOL),
+                fill_protocol(
+                    {
+                        **_PROTOCOL,
+                        "confidence": {
+                            key: "pending"
+                            for key, value in _PROTOCOL.items()
+                            if key != "mode" and value not in (None, "", [])
+                        },
+                    }
+                ),
+                fill_protocol(
+                    {
+                        **_PROTOCOL,
+                        "confidence": {
+                            key: "pending"
+                            for key, value in _PROTOCOL.items()
+                            if key != "mode" and value not in (None, "", [])
+                        },
+                    }
+                ),
             ]
         )
         first = planner.build_plan(_QUERY, mode="plan")
@@ -589,7 +609,7 @@ class TestAi04HoldCompareCodeRule(unittest.TestCase):
                 json.dumps({"task": _HOLD_WINDOW, "question": ""}, ensure_ascii=False),
                 job,
                 job,
-                json.dumps(protocol),
+                fill_protocol(protocol),
             ]
         ).build_plan(_HOLD_WINDOW, mode="plan")
         names = [
@@ -620,7 +640,7 @@ class TestAi04HoldCompareCodeRule(unittest.TestCase):
             [
                 json.dumps({"task": sentence, "question": ""}, ensure_ascii=False),
                 json.dumps({"job": "research.hold_compare"}),
-                json.dumps(protocol),
+                fill_protocol(protocol),
             ]
         ).build_plan(sentence, mode="plan")
         holdings = _snap(plan, "qt.ai.hp.portfolio").get("holdings") or []

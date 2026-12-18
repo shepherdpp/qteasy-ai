@@ -9,6 +9,8 @@
 # ======================================
 
 import json
+
+from tests.fill_protocol import fill_protocol
 import tempfile
 import unittest
 from typing import Any, Dict, List
@@ -52,15 +54,12 @@ class TestAi04CommitOpen(unittest.TestCase):
         fake = FakeLLMProvider(
             replies=[
                 json.dumps({"steps": opened}, ensure_ascii=False),
-                json.dumps(
-                    {
+                fill_protocol({
                         "shares": "000001.SZ,000002.SZ,000858.SZ",
                         "weights": [5.0, 3.0, 2.0],
                         "mode": "weighted",
                         "confidence": {"shares": "confirmed", "weights": "confirmed"},
-                    },
-                    ensure_ascii=False,
-                ),
+                    }),
             ]
         )
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(
@@ -126,7 +125,7 @@ class TestAi04CommitOpen(unittest.TestCase):
             provider=FakeLLMProvider(
                 replies=[
                     json.dumps(compose, ensure_ascii=False),
-                    json.dumps(protocol, ensure_ascii=False),
+                    fill_protocol(protocol),
                 ]
             ),
             env_facts={},
@@ -215,11 +214,11 @@ class TestAi04CommitOpen(unittest.TestCase):
             provider=FakeLLMProvider(
                 replies=[
                     json.dumps(compose, ensure_ascii=False),
-                    json.dumps({
+                    fill_protocol({
                         "shares": "510300,510500",
                         "freq": "d",
                         "confidence": {"shares": "confirmed", "freq": "confirmed"},
-                    }, ensure_ascii=False),
+                    }),
                 ]
             ),
             env_facts={},
@@ -396,7 +395,7 @@ class TestAi04CommitOpen(unittest.TestCase):
                         job,
                         job,
                         json.dumps(compose, ensure_ascii=False),
-                        json.dumps({"freq": "d", "confidence": {"freq": "confirmed"}}, ensure_ascii=False),
+                        fill_protocol({"freq": "d", "confidence": {"freq": "confirmed"}}),
                         json.dumps({
                             "questions": [
                                 {
@@ -426,7 +425,7 @@ class TestAi04CommitOpen(unittest.TestCase):
             assistant.apply_provider(
                 FakeLLMProvider(
                     replies=[
-                        json.dumps({"shares": answer, "confidence": {"shares": "confirmed"}}, ensure_ascii=False),
+                        fill_protocol({"shares": answer, "confidence": {"shares": "confirmed"}}),
                         json.dumps({
                             "questions": [
                                 {

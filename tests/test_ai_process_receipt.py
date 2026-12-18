@@ -10,6 +10,8 @@
 # ======================================
 
 import json
+
+from tests.fill_protocol import fill_protocol
 import tempfile
 import unittest
 from pathlib import Path
@@ -66,7 +68,7 @@ class TestAiProcessReceipt(unittest.TestCase):
                 replies=[
                     "not-a-protocol",
                     json.dumps({"steps": _STEPS}),
-                    json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
+                    fill_protocol({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
                 ],
                 store=store,
                 session_id="s-receipt",
@@ -186,7 +188,7 @@ class TestAiProcessReceipt(unittest.TestCase):
             replies=[
                 "not-a-protocol",
                 json.dumps({"steps": _STEPS}),
-                json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
+                fill_protocol({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
             ]
         )
         with tempfile.TemporaryDirectory() as temp_dir:

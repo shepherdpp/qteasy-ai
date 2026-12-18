@@ -10,6 +10,8 @@
 # ======================================
 
 import json
+
+from tests.fill_protocol import fill_protocol
 import tempfile
 import unittest
 from datetime import date
@@ -155,7 +157,7 @@ class TestAi04B2Diagnosis(unittest.TestCase):
         """波动和收益都进 data.summary，只换统计技能。没写视图时仍是 shape。"""
 
         print("\n[TestAi04B2] 波动与收益换技能")
-        held = json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}, ensure_ascii=False)
+        held = fill_protocol({"shares": "000300.SH", "confidence": {"shares": "confirmed"}})
         vol = plan_job(
             build_default_registry(),
             "沪深300今年波动率和交易天数 000300.SH",
@@ -192,7 +194,7 @@ class TestAi04B2Diagnosis(unittest.TestCase):
 
         print("\n[TestAi04B2] 窗口、对数和 5 日收益")
         closes = [10.0 + (i % 5) * 0.7 + i * 0.15 for i in range(30)]
-        held = json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}, ensure_ascii=False)
+        held = fill_protocol({"shares": "000300.SH", "confidence": {"shares": "confirmed"}})
         window_plan = plan_job(
             build_default_registry(), "000300.SH 60日波动率", "data.summary", replies=[held]
         )
@@ -237,15 +239,12 @@ class TestAi04B2Diagnosis(unittest.TestCase):
 
         print("\n[TestAi04B2] 今年与多代码")
         today = date.today()
-        year_fill = json.dumps(
-            {
+        year_fill = fill_protocol({
                 "shares": "000300.SH",
                 "start": f"{today.year:04d}0101",
                 "end": f"{today.year:04d}1231",
                 "confidence": {"shares": "confirmed", "start": "confirmed", "end": "confirmed"},
-            },
-            ensure_ascii=False,
-        )
+            })
         plan = plan_job(
             build_default_registry(),
             "000300.SH 今年波动率",
@@ -271,7 +270,7 @@ class TestAi04B2Diagnosis(unittest.TestCase):
             build_default_registry(),
             "000300.SH 近一年波动率",
             "data.summary",
-            replies=[json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}, ensure_ascii=False)],
+            replies=[fill_protocol({"shares": "000300.SH", "confidence": {"shares": "confirmed"}})],
         )
         recent_kline = _accepted(recent, "qt.ai.data.kline")
         print(" recent skills:", [step.skill_name for step in recent.steps])
@@ -286,7 +285,7 @@ class TestAi04B2Diagnosis(unittest.TestCase):
             build_default_registry(),
             "000001.SZ 和 000002.SZ 的波动率",
             "data.summary",
-            replies=[json.dumps({"shares": "000001.SZ,000002.SZ", "confidence": {"shares": "confirmed"}}, ensure_ascii=False)],
+            replies=[fill_protocol({"shares": "000001.SZ,000002.SZ", "confidence": {"shares": "confirmed"}})],
         )
         two_kline = _accepted(two, "qt.ai.data.kline")
         print(" diagnosis shares:", two_kline.get("shares"), "job:", two.planner_trace.get("intent_job"))
@@ -315,7 +314,7 @@ class TestAi04B2Diagnosis(unittest.TestCase):
             build_default_registry(),
             query,
             "data.summary",
-            replies=[json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}, ensure_ascii=False)],
+            replies=[fill_protocol({"shares": "000300.SH", "confidence": {"shares": "confirmed"}})],
         )
         names = _names(plan.steps)
         print(" job:", plan.planner_trace.get("intent_job"))
@@ -369,7 +368,7 @@ class TestAi04B2Diagnosis(unittest.TestCase):
             "data.summary",
             relation="revise",
             session=state,
-            replies=[json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}, ensure_ascii=False)],
+            replies=[fill_protocol({"shares": "000300.SH", "confidence": {"shares": "confirmed"}})],
         )
         slot = state.task.slots.get("window")
         vol = _accepted(plan, "qt.ai.hp.volatility")
@@ -411,7 +410,7 @@ class TestAi04B2Diagnosis(unittest.TestCase):
             "data.summary",
             relation="revise",
             session=state,
-            replies=[json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}, ensure_ascii=False)],
+            replies=[fill_protocol({"shares": "000300.SH", "confidence": {"shares": "confirmed"}})],
         )
         print(" first:", _names(first.steps), "job:", first.planner_trace.get("intent_job"))
         print(" second:", _names(second.steps), "job:", second.planner_trace.get("intent_job"))

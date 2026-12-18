@@ -10,6 +10,8 @@
 # ======================================
 
 import json
+
+from tests.fill_protocol import fill_protocol
 import unittest
 
 from qteasy_ai.app import build_default_registry
@@ -44,10 +46,7 @@ class TestAiPlannerHybrid(unittest.TestCase):
         fake = FakeLLMProvider(
             replies=[
                 protocol_reply(query, "data.summary"),
-                json.dumps(
-                    {"shares": "000300.SH", "confidence": {"shares": "confirmed"}},
-                    ensure_ascii=False,
-                ),
+                fill_protocol({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
             ]
         )
         planner = Planner(self.registry, provider=fake, env_facts={})
@@ -65,7 +64,7 @@ class TestAiPlannerHybrid(unittest.TestCase):
         self.assertEqual(step.side_effects, registered.side_effects)
         self.assertFalse(step.side_effects.network)
         catalog = next(text for text in fake.prompts if text.startswith("Official jobs:"))
-        self.assertTrue(any(text.startswith("Slot protocol") for text in fake.prompts))
+        self.assertTrue(any(text.startswith("Slot fill") for text in fake.prompts))
         self.assertIn("data.summary:", catalog)
         self.assertNotIn("qt.ai.backtest.run_builtin:", catalog)
 
@@ -146,7 +145,7 @@ class TestAiPlannerHybrid(unittest.TestCase):
         self.assertEqual(hybrid.planner_trace.get("source"), "llm")
         self.assertEqual(names, ["qt.ai.system.fallback"])
         self.assertEqual(hybrid.steps[0].inputs.get("missing_info"), "industry|threshold")
-        self.assertTrue(any(text.startswith("Slot protocol") for text in fake.prompts))
+        self.assertTrue(any(text.startswith("Slot fill") for text in fake.prompts))
         self.assertNotIn("recipe_slots_from", hybrid.planner_trace)
 
     def test_zero_hit_hello_clarifies(self) -> None:

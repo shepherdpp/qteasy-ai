@@ -12,6 +12,8 @@ import json
 import tempfile
 import unittest
 
+from tests.fill_protocol import fill_protocol
+
 import numpy as np
 import pandas as pd
 
@@ -110,7 +112,7 @@ class TestAi04Wire(unittest.TestCase):
             "confidence": {"shares": "confirmed", "freq": "confirmed"},
         }
         fake = FakeLLMProvider(
-            replies=[json.dumps({"steps": steps}), json.dumps(protocol, ensure_ascii=False)]
+            replies=[json.dumps({"steps": steps}), fill_protocol(protocol)]
         )
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(
             "取 000300.SH 日线，算收益，再出一页图",
@@ -160,7 +162,7 @@ class TestAi04Wire(unittest.TestCase):
             },
         }
         fake = FakeLLMProvider(
-            replies=[json.dumps({"steps": steps}), json.dumps(protocol, ensure_ascii=False)]
+            replies=[json.dumps({"steps": steps}), fill_protocol(protocol)]
         )
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(
             "取 000300.SH 从 20240101 到 20240630 的 close 并算收益",
@@ -632,7 +634,7 @@ class TestAi04Wire(unittest.TestCase):
             },
         }
         fake = FakeLLMProvider(
-            replies=[json.dumps({"steps": steps}), json.dumps(protocol, ensure_ascii=False)]
+            replies=[json.dumps({"steps": steps}), fill_protocol(protocol)]
         )
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(
             "取 000300.SH 从 20240101 到 20240630 的 close，算收益，再出一页图",

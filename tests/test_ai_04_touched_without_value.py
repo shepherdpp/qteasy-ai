@@ -15,6 +15,7 @@ import tempfile
 import unittest
 from typing import Any, Dict, List
 
+from tests.fill_protocol import fill_protocol
 from qteasy_ai.app import QteasyAssistant, build_default_registry
 from qteasy_ai.memory_store import MemoryStore
 from qteasy_ai.provider import FakeLLMProvider
@@ -74,7 +75,7 @@ def _fill_prompt(provider: FakeLLMProvider) -> str:
     """这一轮里的填槽协议。润色卡不是它。"""
 
     for prompt in provider.prompts:
-        if prompt.startswith("Slot protocol."):
+        if prompt.startswith("Slot fill."):
             return prompt
     return ""
 
@@ -85,7 +86,7 @@ def _replies(sentence: str, payload: Dict[str, Any]) -> List[str]:
     return [
         json.dumps({"task": sentence, "question": ""}, ensure_ascii=False),
         json.dumps({"job": "research.hold_compare"}),
-        json.dumps(payload, ensure_ascii=False),
+        fill_protocol(payload),
     ]
 
 
@@ -121,7 +122,11 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
 
         print("\n[TestAi04TouchedWithoutValue] 补出的日期")
         sentence = _PAST
-        payload = {"start": "20240507", "end": "20260507"}
+        payload = {
+            "start": "20240507",
+            "end": "20260507",
+            "confidence": {"start": "pending", "end": "pending"},
+        }
         parsed = json.dumps(
             {
                 "job": "research.hold_compare",
@@ -151,7 +156,7 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
             self.assertEqual([item.get("code") for item in holdings], ["600519.SH", "000858.SZ"])
             self.assertEqual(kline.get("start"), window["start"])
             self.assertEqual(kline.get("end"), window["end"])
-            provider = FakeLLMProvider(replies=[parsed, json.dumps(payload, ensure_ascii=False)])
+            provider = FakeLLMProvider(replies=[parsed, fill_protocol(payload)])
             assistant.apply_provider(provider)
             second = assistant.plan(sentence, response_style="raw", session_id="s-invented", debug=True)
             plan = _plan(second)
@@ -185,7 +190,12 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
 
         print("\n[TestAi04TouchedWithoutValue] 日期 null")
         sentence = _PAST
-        payload = {"start": None, "end": None}
+        payload = {
+            "shares": "600519.SH,000858.SZ",
+            "start": None,
+            "end": None,
+            "confidence": {"shares": "confirmed"},
+        }
         with tempfile.TemporaryDirectory() as temp_dir:
             assistant = _assistant(temp_dir)
             assistant.plan(_READY, response_style="raw", session_id="s-null")
@@ -204,7 +214,7 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
                 },
                 ensure_ascii=False,
             )
-            provider = FakeLLMProvider(replies=[parsed, json.dumps(payload, ensure_ascii=False)])
+            provider = FakeLLMProvider(replies=[parsed, fill_protocol(payload)])
             assistant.apply_provider(provider)
             second = assistant.plan(sentence, response_style="raw", session_id="s-null")
             plan = _plan(second)
@@ -223,8 +233,8 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
                 ],
             )
             self.assertIn(sentence, fill)
-            self.assertIn("Task sentence: the original request. It does not change.\n" + _READY, fill)
-            self.assertIn("Revision: the change in this turn, when present.\n" + sentence, fill)
+            self.assertIn("Task sentence:\n" + _READY, fill)
+            self.assertIn("Revision:\n" + sentence, fill)
             self.assertEqual(kline.get("start"), window["start"])
             self.assertEqual(kline.get("end"), window["end"])
             self.assertEqual([item.get("name") for item in pending], [])
@@ -263,8 +273,8 @@ class TestAi04TouchedWithoutValue(unittest.TestCase):
                 ],
             )
             self.assertIn(sentence, fill)
-            self.assertIn("Task sentence: the original request. It does not change.\n" + _READY, fill)
-            self.assertIn("Revision: the change in this turn, when present.\n" + sentence, fill)
+            self.assertIn("Task sentence:\n" + _READY, fill)
+            self.assertIn("Revision:\n" + sentence, fill)
             self.assertEqual([item.get("code") for item in holdings[:2]], ["600519.SH", "000858.SZ"])
             self.assertTrue(all(item.get("status") == "confirmed" for item in holdings[:2]))
             self.assertEqual(holdings[2].get("mention"), "000001")

@@ -5,8 +5,8 @@
 # Contact: jackie.pengzhao@gmail.com
 # Created: 2026-12-08
 # Desc:
-# 求交：协议键不是点到。有模型时基准以协议为准，
-# 质检只核对角色词，以及代码是否在句中或是别名收成。
+# 求交：有模型时点到只看填槽行。没有角色词不再决定收不收基准。
+# 无模型仍走现有短语。
 # ======================================
 
 import inspect
@@ -14,13 +14,14 @@ import json
 import unittest
 from typing import Any, Dict, List, Optional
 
+from tests.fill_protocol import fill_protocol
 from qteasy_ai.app import build_default_registry
 from qteasy_ai.planner import Planner
 from qteasy_ai.provider import FakeLLMProvider
 from qteasy_ai.slot_graph import _fill_graph, _fill_prompt, kernel_window
 
 
-_NOT_GIVEN = "用户未明确给出"
+_MISSING = "缺值"
 _CARD_NAMES = (
     "htype_names",
     "shares",
@@ -94,8 +95,21 @@ def _inputs(steps: List[Any], extras: Dict[str, Any], skill_name: str) -> Dict[s
     return {}
 
 
+def _row(name: str, value: Any = "", *, mentioned: bool = True, certainty: str = "confirmed") -> Dict[str, Any]:
+    """一行填槽。未提及时确认程度为空。"""
+
+    return {
+        "name": name,
+        "value": "" if value is None else value,
+        "quote": value if isinstance(value, str) else "",
+        "mentioned": mentioned,
+        "certainty": certainty if mentioned else "",
+        "basis": "sentence" if mentioned else "",
+    }
+
+
 class TestSlotIntersection(unittest.TestCase):
-    """有模型时基准跟协议。没有角色词不收下。启发式不扩大短语。"""
+    """有模型时基准跟填槽行。无模型不扩大短语。"""
 
     def _fill(
         self,
@@ -106,7 +120,7 @@ class TestSlotIntersection(unittest.TestCase):
     ):
         replies = []
         if model:
-            replies = [json.dumps(protocol or {}), _card_reply()]
+            replies = [fill_protocol(protocol or {}), _card_reply()]
         planner = Planner(
             build_default_registry(),
             provider=FakeLLMProvider(replies=replies) if model else None,
@@ -141,37 +155,45 @@ class TestSlotIntersection(unittest.TestCase):
         return planner, steps, extras, kline_inputs, portfolio_inputs, names, reasons
 
     def test_protocol_benchmark_without_a_role_is_not_kept(self) -> None:
-        """没有角色词时，协议里的基准代码或 null 都不写下，也不出卡。"""
+        """没有角色词时，未提及的基准不写下。点到并确认的基准仍写下。"""
 
-        print("\n[TestSlotIntersection] 没有角色词，协议基准不收下")
+        print("\n[TestSlotIntersection] 没有角色词，未提及的基准不收下")
         sentence = "600519 和 000858 做一条等权组合"
-        for raw in ("000300.SH", None):
+        shares = _row("shares", "600519.SH,000858.SZ")
+        for raw in ("000300.SH", ""):
             _planner, _steps, _extras, kline, portfolio, names, _reasons = self._fill(
                 sentence,
-                {
-                    "benchmark": raw,
-                    "freq": None,
-                    "asset_type": None,
-                    "shares": "600519.SH,000858.SZ",
-                    "confidence": {"shares": "confirmed"},
-                },
+                {"slots": [shares, _row("benchmark", raw, mentioned=False)]},
             )
-            print(" raw:", raw, "shares:", _codes(kline.get("shares")))
+            print(" raw:", raw, "shares:", _codes(kline.get("shares")), "benchmark:", portfolio.get("benchmark"))
             self.assertNotIn("benchmark", names)
             self.assertNotIn("benchmark", portfolio)
             self.assertEqual(_codes(kline.get("shares")), ["600519.SH", "000858.SZ"])
+        _planner, _steps, _extras, kline, portfolio, names, _reasons = self._fill(
+            sentence,
+            {"slots": [shares, _row("benchmark", "000300.SH")]},
+        )
+        print(" mentioned benchmark:", portfolio.get("benchmark"), "shares:", _codes(kline.get("shares")))
+        self.assertNotIn("benchmark", names)
+        self.assertEqual(portfolio.get("benchmark"), "000300.SH")
+        self.assertEqual(_codes(kline.get("shares")), ["600519.SH", "000858.SZ"])
 
     def test_role_without_a_code_clarifies_only_benchmark(self) -> None:
-        """点到基准但没有代码，只澄清这一格，不走缺省。"""
+        """点到基准但值为空，只澄清这一格。句中的角色词本身不再点到。"""
 
-        print("\n[TestSlotIntersection] 只有基准一词")
+        print("\n[TestSlotIntersection] 点到基准但值为空")
         _planner, _steps, _extras, _kline, portfolio, names, reasons = self._fill(
             "600519 和 000858 做一条等权组合，基准",
-            {"benchmark": None},
+            {
+                "slots": [
+                    _row("shares", "600519.SH,000858.SZ"),
+                    _row("benchmark", ""),
+                ]
+            },
         )
-        print(" reason:", reasons.get("benchmark"))
-        self.assertIn("benchmark", names)
-        self.assertEqual(reasons.get("benchmark"), _NOT_GIVEN)
+        print(" reason:", reasons.get("benchmark"), "pending:", names)
+        self.assertEqual(names, ["benchmark"])
+        self.assertEqual(reasons.get("benchmark"), _MISSING)
         self.assertNotIn("benchmark", portfolio)
         self.assertNotIn("benchmark_output", names)
 
@@ -218,7 +240,11 @@ class TestSlotIntersection(unittest.TestCase):
         self.assertNotIn("end", names)
         held, _steps, _extras, rejected, _portfolio, names, reasons = self._fill(
             sentence,
-            {"start": "20200101", "end": "20201231"},
+            {
+                "start": "20200101",
+                "end": "20201231",
+                "confidence": {"start": "pending", "end": "pending"},
+            },
         )
         withheld = (getattr(held, "_fill_record", {}) or {}).get("withheld") or {}
         print(" withheld:", rejected.get("start"), rejected.get("end"), "pending:", names, "record:", withheld)
@@ -238,7 +264,7 @@ class TestSlotIntersection(unittest.TestCase):
         print("\n[TestSlotIntersection] 用户没写的协议代码整槽暂扣")
         planner, steps, _extras, kline, _portfolio, names, _reasons = self._fill(
             "做一条等权组合",
-            {"shares": "600519.SH,000858.SZ"},
+            {"shares": "600519.SH,000858.SZ", "confidence": {"shares": "pending"}},
         )
         items = kline.get("shares") or []
         withheld = (getattr(planner, "_fill_record", {}) or {}).get("withheld") or {}
@@ -257,27 +283,32 @@ class TestSlotIntersection(unittest.TestCase):
         self.assertNotIn("000858.SZ", live)
 
     def test_hs300_beside_holdings_is_not_the_benchmark(self) -> None:
-        """没有角色词时，协议把沪深300 收成代码也不写下基准。"""
+        """未提及的沪深300 留在持有里。点到并确认时写下基准，后检再从持有拿走。"""
 
-        print("\n[TestSlotIntersection] 并列的沪深300 仍是持有")
+        print("\n[TestSlotIntersection] 并列的沪深300")
         sentence = "600519 和 沪深300 做一条等权组合"
-        for raw in ("000300.SH", None):
-            _planner, _steps, _extras, kline, portfolio, names, _reasons = self._fill(
-                sentence,
-                {
-                    "benchmark": raw,
-                    "shares": "600519.SH,000300.SH",
-                    "confidence": {"shares": "confirmed"},
-                },
-            )
-            print(" raw:", raw, "shares:", _codes(kline.get("shares")))
-            self.assertNotIn("benchmark", names)
-            self.assertNotIn("benchmark", portfolio)
-            self.assertIn("000300.SH", _codes(kline.get("shares")))
-            self.assertIn("600519.SH", _codes(kline.get("shares")))
+        shares = _row("shares", "600519.SH,000300.SH")
+        _planner, _steps, _extras, kline, portfolio, names, _reasons = self._fill(
+            sentence,
+            {"slots": [shares, _row("benchmark", "000300.SH", mentioned=False)]},
+        )
+        print(" silent shares:", _codes(kline.get("shares")), "benchmark:", portfolio.get("benchmark"))
+        self.assertNotIn("benchmark", names)
+        self.assertNotIn("benchmark", portfolio)
+        self.assertIn("000300.SH", _codes(kline.get("shares")))
+        self.assertIn("600519.SH", _codes(kline.get("shares")))
+        _planner, _steps, _extras, kline, portfolio, names, _reasons = self._fill(
+            sentence,
+            {"slots": [shares, _row("benchmark", "000300.SH")]},
+        )
+        print(" mentioned shares:", _codes(kline.get("shares")), "benchmark:", portfolio.get("benchmark"))
+        self.assertNotIn("benchmark", names)
+        self.assertEqual(portfolio.get("benchmark"), "000300.SH")
+        self.assertIn("600519.SH", _codes(kline.get("shares")))
+        self.assertNotIn("000300.SH", _codes(kline.get("shares")))
 
     def test_protocol_accepts_the_alias_in_the_benchmark_role(self) -> None:
-        """角色词指向沪深300 时，收下协议里的收成代码，并从持有列表拿走。"""
+        """行上点到并确认的基准写下，后检再从持有列表拿走。"""
 
         print("\n[TestSlotIntersection] 以沪深300指数作为基准")
         sentence = "600519 和 000858 做一条等权组合，以沪深300指数作为基准"
@@ -296,7 +327,7 @@ class TestSlotIntersection(unittest.TestCase):
         self.assertEqual(_codes(kline.get("shares")), ["600519.SH", "000858.SZ"])
 
     def test_protocol_keeps_the_code_inside_the_role_phrase(self) -> None:
-        """短语里的那一只才是基准。句末另有的沪深300 留在持有项里。"""
+        """行上的基准是 000905.SH。句末的沪深300 留在持有项里。"""
 
         print("\n[TestSlotIntersection] 短语里的代码不被句末别名换掉")
         sentence = "以 000905.SH 指数作为基准，顺便看沪深300"
@@ -315,21 +346,22 @@ class TestSlotIntersection(unittest.TestCase):
         self.assertIn("000300.SH", _codes(kline.get("shares")))
 
     def test_undecided_benchmark_clarifies_and_keeps_the_holding(self) -> None:
-        """用户说基准还没定。协议 null 只澄清基准，沪深300 仍是持有。"""
+        """基准行点到但值为空。只澄清基准，沪深300 仍是持有。"""
 
         print("\n[TestSlotIntersection] 基准还没定")
         sentence = "基准还没定，先看 600519 和 沪深300"
         _planner, _steps, _extras, kline, portfolio, names, reasons = self._fill(
             sentence,
             {
-                "benchmark": None,
-                "shares": "600519.SH,000300.SH",
-                "confidence": {"shares": "confirmed"},
+                "slots": [
+                    _row("shares", "600519.SH,000300.SH"),
+                    _row("benchmark", ""),
+                ]
             },
         )
-        print(" reason:", reasons.get("benchmark"), "shares:", _codes(kline.get("shares")))
-        self.assertIn("benchmark", names)
-        self.assertEqual(reasons.get("benchmark"), _NOT_GIVEN)
+        print(" reason:", reasons.get("benchmark"), "pending:", names, "shares:", _codes(kline.get("shares")))
+        self.assertEqual(names, ["benchmark"])
+        self.assertEqual(reasons.get("benchmark"), _MISSING)
         self.assertNotIn("benchmark", portfolio)
         self.assertIn("000300.SH", _codes(kline.get("shares")))
         self.assertIn("600519.SH", _codes(kline.get("shares")))

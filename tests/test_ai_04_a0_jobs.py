@@ -10,6 +10,8 @@
 # ======================================
 
 import json
+
+from tests.fill_protocol import fill_protocol
 import os
 import tempfile
 import unittest
@@ -147,7 +149,7 @@ class TestAi04A0Recipes(unittest.TestCase):
             build_default_registry(),
             curve,
             "data.export",
-            replies=[json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}, ensure_ascii=False)],
+            replies=[fill_protocol({"shares": "000300.SH", "confidence": {"shares": "confirmed"}})],
         )
         legacy = self.planner._infer_steps(query="导出 000300.SH 折线", q_lower="导出 000300.SH 折线")
         print(" candle:", _names(candle_plan.steps), candle_plan.steps[0].inputs)

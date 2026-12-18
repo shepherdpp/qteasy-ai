@@ -9,6 +9,8 @@
 # ======================================
 
 import json
+
+from tests.fill_protocol import fill_protocol
 import unittest
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -117,7 +119,7 @@ class TestAi04CommitFourNames(unittest.TestCase):
             _QUERY,
             [
                 json.dumps({"job": "research.hold_compare"}),
-                json.dumps(_PROTOCOL),
+                fill_protocol(_PROTOCOL),
             ],
         )
         portfolio = _snap_inputs(plan, "qt.ai.hp.portfolio")
@@ -163,11 +165,16 @@ class TestAi04CommitFourNames(unittest.TestCase):
             _QUERY,
             [
                 json.dumps({"job": "research.hold_compare"}),
-                json.dumps({
+                fill_protocol({
                     "shares": "600519.SH,000651.SZ,601398.SH,600036.SH",
                     "weights": [0.25, 0.25, 0.25, 0.25],
                     "mode": "weighted",
                     "benchmark": "000300.SH",
+                    "confidence": {
+                        "shares": "pending",
+                        "weights": "pending",
+                        "benchmark": "pending",
+                    },
                 }),
             ],
         )

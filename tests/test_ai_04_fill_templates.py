@@ -14,6 +14,7 @@ import json
 import unittest
 from typing import Any, Dict, List, Optional
 
+from tests.fill_protocol import fill_protocol
 from qteasy_ai.app import build_default_registry
 from qteasy_ai.planner import Planner
 from qteasy_ai.provider import FakeLLMProvider
@@ -72,18 +73,11 @@ def _plan(query: str, replies: Optional[List[str]] = None):
 def _with_model(query: str, job: str, payload: Dict[str, Any]):
     """拆句、分类、填槽三则固定协议。没写 confidence 的非空槽记成 confirmed。"""
 
-    body = dict(payload)
-    if "confidence" not in body:
-        body["confidence"] = {
-            key: "confirmed"
-            for key, value in body.items()
-            if key != "mode" and value not in (None, "", [])
-        }
     return _plan(
         query,
         [
             json.dumps({"job": job}, ensure_ascii=False),
-            json.dumps(body, ensure_ascii=False),
+            fill_protocol(payload),
         ],
     )
 

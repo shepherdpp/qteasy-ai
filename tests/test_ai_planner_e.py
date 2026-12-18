@@ -9,6 +9,8 @@
 # ======================================
 
 import json
+
+from tests.fill_protocol import fill_protocol
 import tempfile
 import unittest
 
@@ -54,7 +56,7 @@ class TestAiPlannerE(unittest.TestCase):
                         ]
                     }
                 ),
-                json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
+                fill_protocol({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
             ]
         )
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(
@@ -86,7 +88,7 @@ class TestAiPlannerE(unittest.TestCase):
                         ]
                     }
                 ),
-                json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
+                fill_protocol({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
             ]
         )
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(
@@ -126,15 +128,12 @@ class TestAiPlannerE(unittest.TestCase):
             self.registry,
             asked,
             "data.summary",
-            replies=[json.dumps(
-                {
+            replies=[fill_protocol({
                     "shares": "000300.SH",
                     "start": "20241231",
                     "end": "20240101",
                     "confidence": {"shares": "confirmed", "start": "confirmed", "end": "confirmed"},
-                },
-                ensure_ascii=False,
-            )],
+                })],
         )
         print(" skill:", plan.steps[0].skill_name, plan.steps[0].inputs)
         print(" steps:", [s.skill_name for s in plan.steps])
@@ -157,14 +156,11 @@ class TestAiPlannerE(unittest.TestCase):
             self.registry,
             asked,
             "data.summary",
-            replies=[json.dumps(
-                {
+            replies=[fill_protocol({
                     "shares": "000300.SH",
                     "freq": "not_a_freq",
                     "confidence": {"shares": "confirmed", "freq": "confirmed"},
-                },
-                ensure_ascii=False,
-            )],
+                })],
         )
         print(" skill:", plan.steps[0].skill_name, plan.steps[0].inputs)
         accepted = (plan.assumptions or {}).get("accepted_steps") or []
@@ -237,7 +233,7 @@ class TestAiPlannerE(unittest.TestCase):
             fake = FakeLLMProvider(
                 replies=[
                     protocol_reply(query, "data.read"),
-                    json.dumps(fill, ensure_ascii=False),
+                    fill_protocol(fill),
                 ]
             )
             plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(query, mode="plan")
@@ -255,15 +251,12 @@ class TestAiPlannerE(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             store = MemoryStore(base_dir=temp_dir)
             asked = "please fetch cn_gdp from 20240101 to 20240131"
-            gdp = json.dumps(
-                {
+            gdp = fill_protocol({
                     "names": "cn_gdp",
                     "start": "20240101",
                     "end": "20240131",
                     "confidence": {"names": "confirmed", "start": "confirmed", "end": "confirmed"},
-                },
-                ensure_ascii=False,
-            )
+                })
             fake = FakeLLMProvider(
                 replies=[
                     protocol_reply(asked, "data.read"),

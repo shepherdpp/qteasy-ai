@@ -10,6 +10,8 @@
 # ======================================
 
 import json
+
+from tests.fill_protocol import fill_protocol
 import math
 import os
 import tempfile
@@ -379,8 +381,7 @@ class TestAi04B1HoldCompare(unittest.TestCase):
             replies=[
                 json.dumps({"task": "做一条等权组合", "question": ""}, ensure_ascii=False),
                 json.dumps({"job": "research.hold_compare"}, ensure_ascii=False),
-                json.dumps(
-                    {
+                fill_protocol({
                         "shares": "000001.SZ,000300.SH",
                         "asset_type": "E",
                         "page": 1,
@@ -390,9 +391,7 @@ class TestAi04B1HoldCompare(unittest.TestCase):
                         "layout": "auto",
                         "rows": 5,
                         "confidence": {"asset_type": "confirmed"},
-                    },
-                    ensure_ascii=False,
-                ),
+                    }),
             ]
         )
         canned = Planner(self.registry, provider=fake, env_facts={}).build_plan("做一条等权组合", mode="plan")
@@ -574,7 +573,7 @@ class TestAi04B1HoldCompare(unittest.TestCase):
         fake = FakeLLMProvider(
             replies=[
                 json.dumps({"steps": opened}, ensure_ascii=False),
-                json.dumps(protocol, ensure_ascii=False),
+                fill_protocol(protocol),
             ]
         )
         open_plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(

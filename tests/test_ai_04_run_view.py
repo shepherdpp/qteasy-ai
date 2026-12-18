@@ -24,7 +24,21 @@ _FAIL = "show strategy NOPEID"
 _FILL = "算因子 IC"
 _CLASSIFY = json.dumps({"job": "strategy.meta"})
 _FACTOR = json.dumps({"job": "research.factor_ic"})
-_FILL_RAW = json.dumps({"shares": "平安银行"}, ensure_ascii=False)
+_FILL_RAW = json.dumps(
+    {
+        "slots": [
+            {
+                "name": "shares",
+                "value": "平安银行",
+                "quote": "平安银行",
+                "mentioned": True,
+                "certainty": "confirmed",
+                "basis": "sentence",
+            }
+        ]
+    },
+    ensure_ascii=False,
+)
 _REJECT = "'平安银行' is not an exchange code."
 
 
@@ -196,19 +210,24 @@ class TestAi04RunView(unittest.TestCase):
         self.assertFalse(trace.get("classify_protocol"))
         record = ((saved.get("plan") or {}).get("assumptions") or {}).get("parse_record") or {}
         self.assertEqual(record.get("job"), "research.factor_ic")
+        saved_protocol = str((debug_rows[0] if debug_rows else {}).get("protocol") or "")
+        saved_reason = str(((debug_rows[0] if debug_rows else {}).get("reasons") or {}).get("shares") or "")
+        print(" saved protocol:", saved_protocol)
+        print(" saved shares reason:", saved_reason)
         self.assertTrue(trace.get("parse_debug"))
         self.assertNotIn("fill_output", trace)
-        self.assertIn(_FILL_RAW, json.dumps(debug_rows, ensure_ascii=False))
+        self.assertEqual(saved_protocol, _FILL_RAW)
+        self.assertEqual(saved_reason, _REJECT)
         self.assertNotIn(split, json.dumps(debug_rows, ensure_ascii=False))
         print(" questions:", record.get("questions"))
         self.assertEqual(record.get("questions") or [], [])
-        self.assertIn(_REJECT, json.dumps(debug_rows, ensure_ascii=False))
         self.assertFalse(view.get("classify_protocol"))
         self.assertEqual(view.get("fill_debug"), trace.get("fill_debug"))
         self.assertIn("research.factor_ic", on)
-        self.assertIn(_FILL_RAW, on)
+        self.assertIn("平安银行", on)
         self.assertIn(_REJECT, on)
         self.assertNotIn(_FACTOR, off)
+        self.assertNotIn("平安银行", off)
         self.assertNotIn(_FILL_RAW, off)
         self.assertNotIn(_REJECT, off)
         self.assertNotIn("Classify protocol", off)

@@ -18,6 +18,7 @@ from qteasy_ai.app import QteasyAssistant, build_default_registry
 from qteasy_ai.memory_store import MemoryStore
 from qteasy_ai.provider import FakeLLMProvider
 from qteasy_ai.slot_graph import kernel_window, revision_target
+from tests.fill_protocol import fill_protocol
 from tests.parse_protocol import protocol_reply
 
 _FIRST = "我想找两只股票创建一个组合，进行对比。"
@@ -78,14 +79,7 @@ def _arm(
 def _fill_slots(slots: Optional[Dict[str, Any]]) -> str:
     """填槽协议。没写 confidence 的非空槽记成 confirmed，才会写入。"""
 
-    body = dict(slots or {})
-    if "confidence" not in body:
-        body["confidence"] = {
-            key: "confirmed"
-            for key, value in body.items()
-            if key != "mode" and value not in (None, "", [])
-        }
-    return json.dumps(body, ensure_ascii=False)
+    return fill_protocol(dict(slots or {}))
 
 
 def _assistant(temp_dir: str) -> QteasyAssistant:
@@ -224,7 +218,13 @@ class TestAi04RevisePlan(unittest.TestCase):
             self.assertFalse(holdings)
             self.assertEqual(state.task.user_query, _FIRST)
 
-            _arm(assistant, _WINDOW, "research.hold_compare", "revise")
+            _arm(
+                assistant,
+                _WINDOW,
+                "research.hold_compare",
+                "revise",
+                {"shares": "000300.SH"},
+            )
             third = assistant.plan(_WINDOW, response_style="raw", session_id="s-three")
             state = assistant.session_store.load("s-three")
             plan = _show("window", third, state)
@@ -294,7 +294,13 @@ class TestAi04RevisePlan(unittest.TestCase):
             self.assertIn("## What will run", markdown)
             self.assertIn("600519.SH", markdown)
 
-            _arm(assistant, _DAILY, "data.read", "revise", {"freq": "d"})
+            _arm(
+                assistant,
+                _DAILY,
+                "data.read",
+                "revise",
+                {"freq": "d", "shares": "600519.SH,000858.SZ"},
+            )
             third = assistant.plan(_DAILY, response_style="raw", session_id="s-daily")
             state = assistant.session_store.load("s-daily")
             plan = _show("switched", third, state)
@@ -329,7 +335,34 @@ class TestAi04RevisePlan(unittest.TestCase):
                 _DAILY_BENCH,
                 "research.hold_compare",
                 "revise",
-                {"freq": "d"},
+                {
+                    "slots": [
+                        {
+                            "name": "freq",
+                            "value": "d",
+                            "quote": "日线",
+                            "mentioned": True,
+                            "certainty": "confirmed",
+                            "basis": "sentence",
+                        },
+                        {
+                            "name": "shares",
+                            "value": "600519.SH,000858.SZ",
+                            "quote": "600519.SH,000858.SZ",
+                            "mentioned": True,
+                            "certainty": "confirmed",
+                            "basis": "outline",
+                        },
+                        {
+                            "name": "benchmark",
+                            "value": "",
+                            "quote": "基准",
+                            "mentioned": True,
+                            "certainty": "confirmed",
+                            "basis": "sentence",
+                        },
+                    ]
+                },
             )
             result = assistant.plan(_DAILY_BENCH, response_style="raw", session_id="s-stay")
             state = assistant.session_store.load("s-stay")
@@ -345,7 +378,7 @@ class TestAi04RevisePlan(unittest.TestCase):
             self.assertEqual(freq, "d")
             self.assertFalse(_bench_code(portfolio.get("benchmark")))
             self.assertTrue(bench_rows)
-            self.assertEqual(bench_rows[0].get("error"), "用户未明确给出")
+            self.assertEqual(bench_rows[0].get("error"), "缺值")
             self.assertIn("600519.SH", share_codes)
             self.assertIn("000858.SZ", share_codes)
             self.assertNotIn("qt.ai.data.history", _skills(plan))
@@ -399,7 +432,13 @@ class TestAi04RevisePlan(unittest.TestCase):
 
             assistant.planner.provider = None
             assistant.plan(_SHORT, response_style="raw", session_id="s-one-week")
-            _arm(assistant, _WEEK, "research.hold_compare", "revise", {"freq": "w"})
+            _arm(
+                assistant,
+                _WEEK,
+                "research.hold_compare",
+                "revise",
+                {"freq": "w", "shares": "600519.SH,000858.SZ"},
+            )
             week = assistant.plan(_WEEK, response_style="raw", session_id="s-one-week")
             state = assistant.session_store.load("s-one-week")
             plan = _show("one-week", week, state)

@@ -77,7 +77,7 @@ class TestAiPlannerD(unittest.TestCase):
         self.assertEqual(hybrid.steps[0].inputs.get("missing_info"), "query|strategy_id")
         self.assertEqual(hybrid.planner_trace.get("intent_job"), "strategy.builder")
         self.assertEqual(hybrid.planner_trace.get("source"), "llm")
-        self.assertTrue(any(text.startswith("Slot protocol") for text in fake.prompts))
+        self.assertTrue(any(text.startswith("Slot fill") for text in fake.prompts))
 
     def test_open_refill_dag_clarifies_not_squashed_to_builder(self) -> None:
         """open 含 refill 不得压成 Builder 菜谱。"""

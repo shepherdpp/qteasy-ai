@@ -15,6 +15,7 @@ import tempfile
 import unittest
 from typing import Any, Dict, List
 
+from tests.fill_protocol import fill_protocol
 from qteasy_ai.app import QteasyAssistant, build_default_registry
 from qteasy_ai.memory_store import MemoryStore
 from qteasy_ai.human_card import project_human_cards
@@ -57,7 +58,7 @@ def _card_prompts(provider: FakeLLMProvider) -> List[str]:
 def _fill_prompts(provider: FakeLLMProvider) -> List[str]:
     """填候选的协议。"""
 
-    return [text for text in provider.prompts if text.startswith("Slot protocol.")]
+    return [text for text in provider.prompts if text.startswith("Slot fill.")]
 
 
 def _shares_blob(value: Any) -> str:
@@ -74,10 +75,7 @@ class TestAi04FillCard(unittest.TestCase):
 
         print("\n[TestAi04FillCard] 暂扣建议值出中文题干")
         sentence = "做一条等权组合"
-        fill = json.dumps(
-            {"shares": _PAIR, "confidence": {"shares": "pending"}},
-            ensure_ascii=False,
-        )
+        fill = fill_protocol({"shares": _PAIR, "confidence": {"shares": "pending"}})
         card = json.dumps(
             {
                 "questions": [
@@ -176,15 +174,14 @@ class TestAi04FillCard(unittest.TestCase):
 
         print("\n[TestAi04FillCard] 回答重拆成两项")
         sentence = "做一条等权组合"
-        fill = json.dumps(
+        fill = fill_protocol(
             {
                 "shares": [
                     {"mention": "格力电器", "code": "000651.SZ"},
                     {"mention": "光大银行", "code": "601818.SH"},
                 ],
                 "confidence": {"shares": "confirmed"},
-            },
-            ensure_ascii=False,
+            }
         )
         provider = FakeLLMProvider(replies=[fill])
         planner = Planner(build_default_registry(), provider=provider, env_facts={})
@@ -225,15 +222,14 @@ class TestAi04FillCard(unittest.TestCase):
 
         print("\n[TestAi04FillCard] 逗号回答仍是两项")
         sentence = "做一条等权组合"
-        fill = json.dumps(
+        fill = fill_protocol(
             {
                 "shares": [
                     {"mention": "贵州茅台", "code": "600519.SH"},
                     {"mention": "五粮液", "code": "000858.SZ"},
                 ],
                 "confidence": {"shares": "confirmed"},
-            },
-            ensure_ascii=False,
+            }
         )
         provider = FakeLLMProvider(replies=[fill])
         planner = Planner(build_default_registry(), provider=provider, env_facts={})
@@ -316,7 +312,7 @@ class TestAi04FillCard(unittest.TestCase):
         revision = inspect.getsource(_read_model_revision)
         judge = inspect.getsource(_judge_slots)
         marker = 'candidates[name] = row.get("answer")'
-        bare = cycle.find("mentioned = set()")
+        bare = cycle.find("mentioned = set(touched)")
         pos = cycle.find(marker)
         print(" model hits:", "_sentence_slot_hits" in model, "_user_wrote_code" in model)
         print(" judge provider:", "provider" in judge)
@@ -351,10 +347,7 @@ class TestAi04FillCard(unittest.TestCase):
             },
             ensure_ascii=False,
         )
-        pending_fill = json.dumps(
-            {"shares": _PAIR, "confidence": {"shares": "pending"}},
-            ensure_ascii=False,
-        )
+        pending_fill = fill_protocol({"shares": _PAIR, "confidence": {"shares": "pending"}})
         asked = json.dumps(
             {
                 "questions": [
@@ -450,10 +443,13 @@ class TestAi04FillCard(unittest.TestCase):
                     parse_prompt = text
             print(" stale in task:", "STALE-OUTLINE" in str(renewed.fill_outline))
             print(" stale in parse:", "STALE-OUTLINE" in parse_prompt)
-            print(" outline equals prior render:", renewed.fill_outline == expected)
+            print(" outline equals prior render:", str(renewed.fill_outline).startswith(expected.rstrip()))
+            print(" accepted section:", "Accepted slots:" in str(renewed.fill_outline))
             self.assertNotIn("STALE-OUTLINE", str(renewed.fill_outline))
             self.assertNotIn("STALE-OUTLINE", parse_prompt)
-            self.assertEqual(renewed.fill_outline, expected)
+            self.assertTrue(str(renewed.fill_outline).startswith(expected.rstrip()))
+            self.assertIn("Accepted slots:", str(renewed.fill_outline))
+            self.assertEqual(str(renewed.fill_outline).count("Accepted slots:"), 1)
             self.assertIn(_MARKER, expected)
 
     def test_omitted_withheld_slot_gets_an_estimate_question(self) -> None:
@@ -461,13 +457,12 @@ class TestAi04FillCard(unittest.TestCase):
 
         print("\n[TestAi04FillCard] 漏写的暂扣补估算题")
         sentence = "做一条等权组合"
-        fill = json.dumps(
+        fill = fill_protocol(
             {
                 "shares": _PAIR,
                 "start": _BAD_DAY,
                 "confidence": {"shares": "pending", "start": "confirmed"},
-            },
-            ensure_ascii=False,
+            }
         )
         kept = "请给出开始日"
         card = json.dumps(

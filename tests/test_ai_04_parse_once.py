@@ -348,7 +348,7 @@ class TestAi04ParseOnce(unittest.TestCase):
             executed = assistant.plan(run_sentence, response_style="raw", session_id="s-exec-plan")
             later_prompts = assistant.planner.provider.prompts[prompts_before:]
             parse_chats = [text for text in later_prompts if "User sentence:" in text]
-            fill_chats = [text for text in later_prompts if text.startswith("Slot protocol.")]
+            fill_chats = [text for text in later_prompts if text.startswith("Slot fill.")]
             notices = [
                 str(item.get("text") or "")
                 for item in assistant.session_store.load("s-exec-plan").messages

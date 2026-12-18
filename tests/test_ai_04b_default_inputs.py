@@ -11,6 +11,8 @@
 
 import inspect
 import json
+
+from tests.fill_protocol import fill_protocol
 import tempfile
 import unittest
 from typing import Any, Dict, List, Optional
@@ -117,7 +119,7 @@ class TestAi04bDefaultInputs(unittest.TestCase):
                         job,
                         job,
                         json.dumps(compose, ensure_ascii=False),
-                        json.dumps({"freq": "d"}, ensure_ascii=False),
+                        fill_protocol({"freq": "d", "confidence": {"freq": "pending"}}),
                         json.dumps({
                             "questions": [
                                 {
@@ -157,14 +159,11 @@ class TestAi04bDefaultInputs(unittest.TestCase):
             self.assertEqual(freq_row.get("prompt"), "这是待确认的估算。")
             self.assertNotIn("label", freq_row)
             assistant.apply_provider(
-                FakeLLMProvider(replies=[json.dumps(
-                    {
+                FakeLLMProvider(replies=[fill_protocol({
                         "shares": "600519",
                         "freq": "d",
                         "confidence": {"shares": "confirmed", "freq": "confirmed"},
-                    },
-                    ensure_ascii=False,
-                )])
+                    })])
             )
             second = _raw_plan(
                 assistant.plan(

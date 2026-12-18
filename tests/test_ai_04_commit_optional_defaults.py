@@ -10,6 +10,8 @@
 
 import datetime
 import json
+
+from tests.fill_protocol import fill_protocol
 import re
 import tempfile
 import unittest
@@ -426,7 +428,18 @@ class TestAi04DateCardAnswers(unittest.TestCase):
                 replies=[
                     json.dumps({"task": sentence, "question": ""}, ensure_ascii=False),
                     json.dumps({"job": "research.hold_compare"}, ensure_ascii=False),
-                    json.dumps({"start": "20240231", "end": "20240231"}, ensure_ascii=False),
+                    fill_protocol(
+                        {
+                            "shares": "600519.SH,000858.SZ",
+                            "start": "20240231",
+                            "end": "20240231",
+                            "confidence": {
+                                "shares": "confirmed",
+                                "start": "confirmed",
+                                "end": "confirmed",
+                            },
+                        }
+                    ),
                     _date_card(),
                 ]
             )
@@ -534,10 +547,15 @@ class TestAi04DateCardAnswers(unittest.TestCase):
 
         print("\n[TestAi04DateCard] 卡片原文不被协议改写")
         provider = FakeLLMProvider(
-            replies=[json.dumps({
+            replies=[fill_protocol({
+                "shares": "600519.SH,000858.SZ",
                 "start": "20250405",
                 "end": "20261110",
-                "confidence": {"start": "pending", "end": "confirmed"},
+                "confidence": {
+                    "shares": "confirmed",
+                    "start": "pending",
+                    "end": "confirmed",
+                },
             })]
         )
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -587,9 +605,10 @@ class TestAi04DateCardAnswers(unittest.TestCase):
         """协议没交开始日时，不从卡片原文补写 20250405。"""
 
         print("\n[TestAi04DateCard] 协议只交结束日")
-        provider = FakeLLMProvider(replies=[json.dumps({
+        provider = FakeLLMProvider(replies=[fill_protocol({
+            "shares": "600519.SH,000858.SZ",
             "end": "20261110",
-            "confidence": {"end": "confirmed"},
+            "confidence": {"shares": "confirmed", "end": "confirmed"},
         })])
         with tempfile.TemporaryDirectory() as temp_dir:
             assistant = QteasyAssistant(

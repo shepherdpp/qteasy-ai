@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from typing import Any, Dict, List
 
+from tests.fill_protocol import fill_protocol
 from qteasy_ai.app import QteasyAssistant, build_default_registry
 from qteasy_ai.human_card import project_human_cards
 from qteasy_ai.memory_store import MemoryStore
@@ -125,7 +126,7 @@ class TestAi04FillLoop(unittest.TestCase):
 
         print("\n[TestAi04FillLoop] 有模型时原句日期不点到")
         sentence = f"{_MARK} 600519 和 000858 做一条等权组合，从 20251340 开始"
-        fill = json.dumps({"start": "20251340"})
+        fill = fill_protocol({"start": "20251340"})
         card = json.dumps({
             "questions": [
                 {
@@ -163,7 +164,7 @@ class TestAi04FillLoop(unittest.TestCase):
 
         print("\n[TestAi04FillLoop] 出卡协议只问拒绝")
         sentence = "算因子 IC"
-        bad = json.dumps({"shares": "平安银行"}, ensure_ascii=False)
+        bad = fill_protocol({"shares": "平安银行"})
         def _question(name: str, explanation: str) -> Dict[str, Any]:
             return {
                 "name": name,
@@ -207,7 +208,7 @@ class TestAi04FillLoop(unittest.TestCase):
             card_prompts = [text for text in provider.prompts if text.startswith("Clarification protocol.")]
             print(" pending:", names)
             print(" card prompts:", len(card_prompts))
-            print(" fill chats:", sum(1 for text in provider.prompts if text.startswith("Slot protocol.")))
+            print(" fill chats:", sum(1 for text in provider.prompts if text.startswith("Slot fill.")))
             self.assertTrue(card_prompts)
             self.assertIn("Task sentence:", card_prompts[0])
             self.assertIn("Rejected:", card_prompts[0])
@@ -381,7 +382,7 @@ class TestAi04FillLoop(unittest.TestCase):
             assistant.plan("帮我下载日线", response_style="raw", session_id=sid)
             for day in ("20240101", "20240201", "20240301", "20240401"):
                 assistant.plan("", response_style="raw", session_id=sid, patches={"start": day})
-            provider = FakeLLMProvider(replies=[json.dumps({"start": "20251340"})])
+            provider = FakeLLMProvider(replies=[fill_protocol({"start": "20251340"})])
             assistant.apply_provider(provider)
             again = assistant.plan(
                 "",
@@ -390,7 +391,7 @@ class TestAi04FillLoop(unittest.TestCase):
                 patches={"start": "20240501"},
                 debug=True,
             )
-            fill_chats = [text for text in provider.prompts if text.startswith("Slot protocol.")]
+            fill_chats = [text for text in provider.prompts if text.startswith("Slot fill.")]
             card_chats = [text for text in provider.prompts if text.startswith("Clarification protocol.")]
             print(" fill chats:", len(fill_chats), "card chats:", len(card_chats))
             print(" skills:", _skills(_plan(again)))
@@ -404,7 +405,7 @@ class TestAi04FillLoop(unittest.TestCase):
 
         print("\n[TestAi04FillLoop] debug 开关")
         sentence = "算因子 IC"
-        bad = json.dumps({"shares": "平安银行"}, ensure_ascii=False)
+        bad = fill_protocol({"shares": "平安银行"})
         card = json.dumps({
             "questions": [
                 {
@@ -478,7 +479,7 @@ class TestAi04FillLoop(unittest.TestCase):
         print("\n[TestAi04FillLoop] 空选项只出一次卡")
         sentence = "算因子 IC"
         explanation = "请明确要使用的内置策略名称"
-        bad = json.dumps({"shares": "平安银行"}, ensure_ascii=False)
+        bad = fill_protocol({"shares": "平安银行"})
         names = ("factor_htype", "return_htype", "shares", "start", "end")
         card = json.dumps({
             "questions": [
@@ -534,7 +535,7 @@ class TestAi04FillLoop(unittest.TestCase):
                 temp_dir,
                 [
                     _parse(sentence, "backtest.builtin"),
-                    json.dumps({}),
+                    fill_protocol({}),
                     "not-json",
                 ],
             )
@@ -585,7 +586,7 @@ class TestAi04FillLoop(unittest.TestCase):
         print("\n[TestAi04FillLoop] 有模型时原句不点到 start")
         sentence = f"{_MARK} 600519 和 000858 做一条组合，从 20251340 开始，权重，基准"
         explanation = "开始日不是真实日期，请给一个八位日期"
-        fill = json.dumps({"start": "20251340"})
+        fill = fill_protocol({"start": "20251340"})
         card = json.dumps({
             "questions": [
                 {
@@ -627,7 +628,7 @@ class TestAi04FillLoop(unittest.TestCase):
 
         print("\n[TestAi04FillLoop] 有模型时原句日期不出卡")
         sentence = f"{_MARK} 600519 和 000858 做一条等权组合，从 20250230 开始"
-        fill = json.dumps({"start": None, "weights": None, "holdings": None})
+        fill = fill_protocol({"start": None, "weights": None, "holdings": None})
         card = json.dumps({
             "questions": [
                 {
@@ -660,7 +661,7 @@ class TestAi04FillLoop(unittest.TestCase):
         """用户没给出的频率交 null，步骤上不写 d。"""
 
         print("\n[TestAi04FillLoop] null 不写成 d")
-        planner = _planner([json.dumps({"freq": None})])
+        planner = _planner([fill_protocol({"freq": None})])
         step = planner._make_step(
             step_id="step_1",
             skill_name="qt.ai.data.kline",
@@ -673,18 +674,18 @@ class TestAi04FillLoop(unittest.TestCase):
             ensure_ascii=False,
         )
         snapshot = json.dumps((extras.get("accepted_steps") or []), ensure_ascii=False)
-        print(" prompt example is not a value:", "example: an illustration. Not a value." in prompt)
-        print(" prompt null when absent:", "Submit null when the value is in none of the task sentence, the intent-card reply, and the outline." in prompt)
+        print(" prompt example is not a value:", "example is an illustration, not a value to submit." in prompt)
+        print(" prompt format is not a value:", "format and constraint describe a clear value." in prompt)
         print(" steps:", blob)
         print(" snapshot:", snapshot)
-        self.assertIn("example: an illustration. Not a value.", prompt)
-        self.assertIn("constraint: what a clear value looks like. Not a value to submit.", prompt)
-        self.assertIn(
+        self.assertIn("example is an illustration, not a value to submit.", prompt)
+        self.assertIn("format and constraint describe a clear value. They are not values to submit.", prompt)
+        self.assertNotIn(
             "Submit null when the value is in none of the task sentence, the intent-card reply, and the outline.",
             prompt,
         )
-        self.assertIn("Mark a value pending when it is estimated from the outline.", prompt)
-        self.assertIn("Mark a value confirmed when the user already wrote it.", prompt)
+        self.assertNotIn("Mark a value pending when it is estimated from the outline.", prompt)
+        self.assertIn("pending when it still needs confirmation", prompt)
         self.assertNotIn("Extract only values the user actually named.", prompt)
         self.assertNotIn("Do not invent or repair a value.", prompt)
         self.assertNotIn('"freq": "d"', blob)
@@ -696,7 +697,7 @@ class TestAi04FillLoop(unittest.TestCase):
         print("\n[TestAi04FillLoop] 有模型修改句不抽原句旧代码")
         sentence = "用 600519.SH,000858.SZ 做等权组合"
         revision = "改为工商银行和格力电器"
-        planner = _planner([json.dumps({"shares": None}, ensure_ascii=False)])
+        planner = _planner([fill_protocol({"shares": None})])
         step = planner._make_step(
             step_id="step_1",
             skill_name="qt.ai.data.kline",
@@ -718,9 +719,9 @@ class TestAi04FillLoop(unittest.TestCase):
         print(" candidates shares:", candidates.get("shares"))
         print(" mentioned:", mentioned)
         print(" reasons:", debug.get("reasons"))
-        self.assertIn("shares", candidates)
-        self.assertIsNone(candidates.get("shares"))
+        self.assertNotIn("shares", candidates)
         self.assertNotIn("shares", mentioned)
+        self.assertEqual((debug.get("reasons") or {}).get("shares"), "缺值")
 
     def test_static_bare_code_stays_confirmed(self) -> None:
         """无模型仍从原句抽出代码。裸六位收成带后缀且为 confirmed。"""

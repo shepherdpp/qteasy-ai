@@ -12,6 +12,8 @@ import datetime
 import inspect
 import json
 import tempfile
+
+from tests.fill_protocol import fill_protocol
 import unittest
 from pathlib import Path
 from typing import Any, Dict, List
@@ -99,7 +101,18 @@ class TestAi04CommitOneInterpreter(unittest.TestCase):
                     replies=[
                         json.dumps({"task": sentence, "question": ""}, ensure_ascii=False),
                         json.dumps({"job": "research.hold_compare"}, ensure_ascii=False),
-                        json.dumps({"start": "20240231", "end": "20240231"}, ensure_ascii=False),
+                        fill_protocol(
+                            {
+                                "shares": "600519.SH,000858.SZ",
+                                "start": "20240231",
+                                "end": "20240231",
+                                "confidence": {
+                                    "shares": "confirmed",
+                                    "start": "confirmed",
+                                    "end": "confirmed",
+                                },
+                            }
+                        ),
                         json.dumps({
                             "questions": [
                                 {

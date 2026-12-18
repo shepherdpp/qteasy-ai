@@ -11,6 +11,8 @@
 
 import inspect
 import json
+
+from tests.fill_protocol import fill_protocol
 import tempfile
 import unittest
 
@@ -125,7 +127,7 @@ class TestAi04CommitExclusive(unittest.TestCase):
             query,
             [
                 json.dumps({"job": "research.hold_compare"}),
-                json.dumps({
+                fill_protocol({
                     "freq": "d",
                     "shares": "600519.SH,000858.SZ",
                     "mode": "equal",
@@ -137,7 +139,7 @@ class TestAi04CommitExclusive(unittest.TestCase):
         print(" prompts:", [item[:80] for item in prompts])
         print(" skills:", _skills(plan))
         print(" blob:", _blob(plan))
-        self.assertTrue(any("Slot protocol" in item for item in prompts))
+        self.assertTrue(any("Slot fill" in item for item in prompts))
         self.assertEqual(_share_items(_inputs(plan, "qt.ai.data.kline")), [("600519.SH", "confirmed"), ("000858.SZ", "confirmed")])
         self.assertEqual(_inputs(plan, "qt.ai.hp.portfolio").get("mode"), "equal")
         self.assertTrue(_executable(plan))
@@ -203,7 +205,13 @@ class TestAi04CommitExclusive(unittest.TestCase):
             "茅台和五粮液放一起",
             [
                 json.dumps({"job": "research.hold_compare"}),
-                json.dumps({"shares": "600519.SH", "mode": "equal"}),
+                fill_protocol(
+                    {
+                        "shares": "600519.SH",
+                        "mode": "equal",
+                        "confidence": {"shares": "pending"},
+                    }
+                ),
             ],
         )
         print(" plain:", _blob(plain))
@@ -230,7 +238,7 @@ class TestAi04CommitExclusive(unittest.TestCase):
         self.assertIn("600519.SH", json.dumps(withheld.get("shares"), ensure_ascii=False))
         self.assertNotIn('"status": "confirmed"', json.dumps(withheld.get("shares"), ensure_ascii=False))
         self.assertFalse(_executable(modeled))
-        self.assertTrue(any("Slot protocol" in item for item in provider.prompts))
+        self.assertTrue(any("Slot fill" in item for item in provider.prompts))
 
     def test_weights_pad_and_reject_extra(self) -> None:
         """两只加基准可以垫 0。三只权重对不上就不执行。"""
@@ -324,7 +332,7 @@ class TestAi04CommitExclusive(unittest.TestCase):
         history = _inputs(plan, "qt.ai.data.history")
         print(" prompts:", [item[:80] for item in provider.prompts])
         print(" history:", history, "blob:", _blob(plan))
-        fill_prompts = [item for item in provider.prompts if item.startswith("Slot protocol.")]
+        fill_prompts = [item for item in provider.prompts if item.startswith("Slot fill.")]
         self.assertTrue(fill_prompts)
         self.assertTrue(all("htype_names" in item for item in fill_prompts))
         self.assertNotEqual(history.get("htype_names"), "close")
@@ -345,7 +353,7 @@ class TestAi04CommitExclusive(unittest.TestCase):
         )
         print(" prompts:", [item[:80] for item in provider.prompts])
         print(" blob:", _blob(plan))
-        self.assertTrue(any("Slot protocol" in item for item in provider.prompts))
+        self.assertTrue(any("Slot fill" in item for item in provider.prompts))
         self.assertNotIn(".SH", _blob(plan))
         self.assertNotIn(".SZ", _blob(plan))
         self.assertNotIn("equal", _blob(plan))

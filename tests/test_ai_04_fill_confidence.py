@@ -11,6 +11,8 @@
 
 import inspect
 import json
+
+from tests.fill_protocol import fill_protocol
 import tempfile
 import unittest
 from typing import Any, Dict, List
@@ -71,7 +73,7 @@ def _fill_prompt(provider: FakeLLMProvider) -> str:
     """这一轮里的填槽协议。"""
 
     for prompt in provider.prompts:
-        if prompt.startswith("Slot protocol."):
+        if prompt.startswith("Slot fill."):
             return prompt
     return ""
 
@@ -97,14 +99,11 @@ class TestAi04FillConfidence(unittest.TestCase):
                 task=sentence,
                 relation="new",
             ),
-            json.dumps(
-                {
+            fill_protocol({
                     "shares": "601398.SH,000651.SZ",
                     "start": "20231213",
                     "confidence": {"shares": "pending", "start": "pending"},
-                },
-                ensure_ascii=False,
-            ),
+                }),
         ]
         with tempfile.TemporaryDirectory() as temp_dir:
             assistant = _assistant(temp_dir, replies)
@@ -216,13 +215,10 @@ class TestAi04FillConfidence(unittest.TestCase):
                 task=sentence,
                 relation="new",
             ),
-            json.dumps(
-                {
+            fill_protocol({
                     "shares": _CODES,
                     "confidence": {"shares": "confirmed"},
-                },
-                ensure_ascii=False,
-            ),
+                }),
         ]
         with tempfile.TemporaryDirectory() as temp_dir:
             assistant = _assistant(temp_dir, replies)
@@ -243,15 +239,19 @@ class TestAi04FillConfidence(unittest.TestCase):
         """空的必填代码是没给出。公司名仍然收不成代码。"""
 
         print("\n[TestAi04FillConfidence] 空代码与公司名")
-        planner = Planner(build_default_registry(), provider=FakeLLMProvider(replies=['{"shares": null}']), env_facts={})
+        planner = Planner(
+            build_default_registry(),
+            provider=FakeLLMProvider(replies=[fill_protocol({"shares": None})]),
+            env_facts={},
+        )
         step = planner._make_step(step_id="step_1", skill_name="qt.ai.data.kline", inputs={})
         _fill_graph(planner, [step], "看行情", None, "")
         reasons = dict((planner._fill_debug_entry or {}).get("reasons") or {})
         print(" null reasons:", reasons)
-        self.assertEqual(reasons.get("shares"), _NOT_GIVEN)
+        self.assertEqual(reasons.get("shares"), "缺值")
         company = Planner(
             build_default_registry(),
-            provider=FakeLLMProvider(replies=['{"shares": "平安银行"}']),
+            provider=FakeLLMProvider(replies=[fill_protocol({"shares": "平安银行"})]),
             env_facts={},
         )
         company_step = company._make_step(step_id="step_1", skill_name="qt.ai.data.kline", inputs={})

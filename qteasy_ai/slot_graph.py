@@ -183,7 +183,6 @@ _VOL_SKILL = "qt.ai.hp.volatility"
 _REPHRASE = "No matching job. Rephrase the request, or ask for a short open plan."
 _RECOVERY_ZH = "您的需求无法跟现成的操作模版匹配（job），是否需要我创建一份开放计划？"
 _RECOVERY_EN = "This request does not match a built-in operation template (job). Create an open plan?"
-_FILL_PREFIX = "Slot protocol. Examples are not values."
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _WINDOW_SPAN = r"(?:(?:\d+|[零〇一二两三四五六七八九十]+)\s*年|一段时间)"
 _WINDOW_PHRASE = re.compile(
@@ -856,8 +855,9 @@ def accept_slot_value(slot: Dict[str, Any], value: Any, source: str) -> Any:
 
     分发不读 ``value_kind``、Job 名或槽名。有 ``element`` 时先按项列表，
     不把 ``holdings`` 收成代码文本。没有 ``element`` 的 ``resolve=code``
-    才写成代码文本，只数不够就不写入。``format`` 为日期时走
+    才写成代码文本，只数不够就不写入。    ``format`` 为日期时走
     ``accept_yyyymmdd``。``resolve=weights`` 走 ``commit_weight_text``。
+    权重值若是带 ``mode`` 的对象，等权只返回 mode，加权返回数字列表。
     ``resolve=column`` 走这一份 ``is_history_column``。有 ``aliases`` 或
     ``enum`` 时只调用一次 ``_accept_closed``。没有上述合同的字符串原样收下。
 
@@ -905,8 +905,24 @@ def accept_slot_value(slot: Dict[str, Any], value: Any, source: str) -> Any:
         )
         return accept_yyyymmdd(value, example, source)
     if resolve == "weights":
-        if isinstance(value, dict) and str(value.get("mode") or "") == "equal":
-            return {"mode": "equal"}
+        if isinstance(value, dict):
+            mode = str(value.get("mode") or "")
+            if mode == "equal":
+                return {"mode": "equal"}
+            if mode == "weighted":
+                nested = value.get("weights")
+                if nested in (None, "", []):
+                    return {"mode": "weighted"}
+                if isinstance(nested, (list, tuple)):
+                    return _as_weight_list(nested) or None
+                parsed = commit_weight_text(_joined_text(nested) or str(nested or ""))
+                if parsed["status"] != "value":
+                    return None
+                if parsed["values"].get("mode") == "equal":
+                    return {"mode": "equal"}
+                weights = list(parsed["values"].get("weights") or [])
+                return weights or None
+            return None
         if isinstance(value, (list, tuple)):
             weights = _as_weight_list(value)
             return weights or None
@@ -1141,6 +1157,7 @@ def _exact_sentence_candidates(query: str) -> Dict[str, Any]:
 
 
 _NOT_GIVEN = "用户未明确给出"
+_MISSING = "缺值"
 
 
 def _user_source_text(sentence: str, history: Sequence[Dict[str, Any]]) -> str:
@@ -1170,10 +1187,14 @@ def _judge_slots(
     history: Sequence[Dict[str, Any]],
     held_back: Optional[Dict[str, Any]] = None,
     confidence: Optional[Mapping[str, str]] = None,
+    quotes: Optional[Mapping[str, str]] = None,
+    keep_unmentioned: bool = True,
 ) -> Dict[str, Any]:
     """同一次判断。收下的是 value 和 source，拒绝的是理由字符串。
 
-    必填且没给出写「用户未明确给出」。点到了但没有值也写这一句。
+    有模型传入 ``quotes`` 时，原文用这一行的 quote，空串不回退到整句。
+    ``keep_unmentioned`` 为假时不重查步骤上的旧值，必填和已打开的 metric
+    未提及写「缺值」。默认仍重查，原因仍是「用户未明确给出」。
     点到了、值非空、而且形状已经通过之后，标记是 confirmed 才写入，来源 user。
     其余合法值放进 withheld，不写入，也不放进 rejected。
     没点到又有缺省声明的格子在这一次收下，来源是 default。
@@ -1185,6 +1206,7 @@ def _judge_slots(
     marks = confidence or {}
     held = held_back or {}
     user_text = _user_source_text(sentence, history)
+    missing = _MISSING if not keep_unmentioned else _NOT_GIVEN
     for slot in projected:
         name = str(slot.get("name") or "")
         if not name:
@@ -1195,9 +1217,12 @@ def _judge_slots(
         if name in mentioned:
             raw = candidates.get(name)
             if raw in (None, "", []):
-                rejected[name] = _NOT_GIVEN
+                rejected[name] = missing
                 continue
-            source = user_text
+            if quotes is not None:
+                source = str(quotes[name]) if name in quotes else ""
+            else:
+                source = user_text
             value = accept_slot_value(slot, raw, source)
             if value in (None, "", []):
                 rejected[name] = _reject_reason(slot, raw)
@@ -1209,16 +1234,17 @@ def _judge_slots(
             else:
                 withheld[name] = {"value": stamped, "confidence": "pending"}
             continue
-        current = _read_input(steps, name)
-        if current not in (None, "", []):
-            if isinstance(current, (list, dict)):
-                source = _kept_element_source(current)
-            else:
-                source = str(current)
-            checked = accept_slot_value(slot, current, source)
-            if checked in (None, "", []):
-                rejected[name] = _reject_reason(slot, current)
-            continue
+        if keep_unmentioned:
+            current = _read_input(steps, name)
+            if current not in (None, "", []):
+                if isinstance(current, (list, dict)):
+                    source = _kept_element_source(current)
+                else:
+                    source = str(current)
+                checked = accept_slot_value(slot, current, source)
+                if checked in (None, "", []):
+                    rejected[name] = _reject_reason(slot, current)
+                continue
         metric_open = (
             name == "metric"
             and (
@@ -1237,7 +1263,7 @@ def _judge_slots(
                 if checked in (None, "", []):
                     rejected[name] = _reject_reason(slot, offered)
                     continue
-            rejected[name] = _NOT_GIVEN
+            rejected[name] = missing
             continue
         if not _has_declared_default(slot):
             continue
@@ -1277,9 +1303,12 @@ def _apply_judged(
         if slot is None:
             continue
         if str(slot.get("resolve") or "") == "weights" and isinstance(value, dict):
-            if str(value.get("mode") or "") == "equal":
+            weight_mode = str(value.get("mode") or "")
+            if weight_mode == "equal":
                 _clear_on_skill(steps, _PORTFOLIO_SKILL, "weights")
                 _set_on_skill(steps, _PORTFOLIO_SKILL, "mode", "equal")
+            elif weight_mode == "weighted":
+                _set_on_skill(steps, _PORTFOLIO_SKILL, "mode", "weighted")
             slot["filled"] = True
             slot["value"] = value
             continue
@@ -1295,6 +1324,10 @@ def _apply_judged(
     if "weights" in rejected:
         return
     mode = str((candidates or {}).get("mode") or "")
+    if not mode:
+        raw_weights = (candidates or {}).get("weights")
+        if isinstance(raw_weights, dict):
+            mode = str(raw_weights.get("mode") or "")
     if mode in {"equal", "weighted"}:
         if mode == "equal":
             _clear_on_skill(steps, _PORTFOLIO_SKILL, "weights")
@@ -1317,20 +1350,6 @@ def _stamp_item_status(value: Any, mark: str) -> Any:
             continue
         stamped.append(item)
     return stamped
-
-
-def _protocol_confidence(raw: str, values: Mapping[str, Any]) -> Dict[str, str]:
-    """只读协议旁边的 confidence。非空槽漏标或标错都记成 pending，不再要一次。"""
-
-    payload = _parse_json(raw) or {}
-    source = payload.get("confidence") if isinstance(payload.get("confidence"), dict) else {}
-    marks: Dict[str, str] = {}
-    for name, value in (values or {}).items():
-        if str(name) == "mode" or value in (None, "", []):
-            continue
-        mark = str(source.get(name) or "")
-        marks[str(name)] = mark if mark in {"confirmed", "pending"} else "pending"
-    return marks
 
 
 def _static_slot_mark(value: Any, sentence: str) -> str:
@@ -1382,10 +1401,11 @@ def _model_fill_candidates(
     revision_query: str,
     outline: str = "",
     intent_card: str = "",
-) -> Tuple[Dict[str, Any], str, Dict[str, str]]:
-    """有模型时只调用一次填槽协议。回答在提示词里，不按槽名交成候选。"""
+) -> Tuple[List[Dict[str, Any]], str]:
+    """有模型时只调用一次填槽协议。每一格一行，不按槽名交成候选。"""
 
     slots = [slot for slot in projected if str(slot.get("name") or "")]
+    names = [str(slot.get("name") or "") for slot in slots]
     raw = planner.provider.chat(
         _fill_prompt(
             planner,
@@ -1396,10 +1416,10 @@ def _model_fill_candidates(
             accepted=_shown_accepted(steps, projected),
             outline=outline,
             intent_card=intent_card,
+            steps=steps,
         )
     )
-    parsed = _parse_model_slots(raw, [str(slot.get("name") or "") for slot in slots]) or {}
-    return parsed, str(raw or ""), _protocol_confidence(raw, parsed)
+    return _parse_fill_rows(raw, names), str(raw or "")
 
 
 def _open_slot_answers(history: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
@@ -1596,6 +1616,30 @@ def _sentence_slot_hits(
     return mentioned, values
 
 
+def _mentioned_rows(
+    rows: Sequence[Mapping[str, Any]],
+) -> Tuple[Dict[str, Any], Set[str], Dict[str, str], Dict[str, str]]:
+    """有模型只认 mentioned 为真的行。假提及即使值非空也不进入候选。"""
+
+    mentioned: Set[str] = set()
+    candidates: Dict[str, Any] = {}
+    quotes: Dict[str, str] = {}
+    certainty: Dict[str, str] = {}
+    for row in rows:
+        if row.get("mentioned") is not True:
+            continue
+        name = str(row.get("name") or "")
+        if not name:
+            continue
+        mentioned.add(name)
+        candidates[name] = row.get("value")
+        quote = row.get("quote")
+        quotes[name] = "" if quote is None else str(quote)
+        mark = str(row.get("certainty") or "")
+        certainty[name] = "confirmed" if mark == "confirmed" else "pending"
+    return candidates, mentioned, quotes, certainty
+
+
 def _fill_cycle(
     planner: Any,
     steps: Sequence[Any],
@@ -1611,9 +1655,12 @@ def _fill_cycle(
     """一圈只出一次候选，再质检一次。有模型时不从原句抽槽。"""
 
     provider = getattr(planner, "provider", None)
-    confidence: Dict[str, str] = {}
+    open_rows = _open_slot_answers(history)
+    source_text = sentence
+    if str(revision_query or "").strip():
+        source_text = source_text + "\n" + str(revision_query)
     if provider is not None and model_revision:
-        candidates, protocol, confidence = _read_model_revision(
+        rows, protocol = _read_model_revision(
             planner,
             steps,
             projected,
@@ -1624,7 +1671,7 @@ def _fill_cycle(
         )
         source = "model"
     elif provider is not None:
-        candidates, protocol, confidence = _model_fill_candidates(
+        rows, protocol = _model_fill_candidates(
             planner,
             steps,
             projected,
@@ -1637,67 +1684,47 @@ def _fill_cycle(
         source = "model"
     else:
         candidates, source, protocol = _static_fill_candidates(sentence, history)
-    open_rows = _open_slot_answers(history)
-    source_text = sentence
-    if str(revision_query or "").strip():
-        source_text = source_text + "\n" + str(revision_query)
-    protocol_benchmark = candidates.get("benchmark") if source == "model" else None
-    model_benchmark = source == "model" and any(
-        str(slot.get("name") or "") == "benchmark" for slot in projected
-    )
-    if source != "model":
+    if source == "model":
+        candidates, mentioned, quotes, confidence = _mentioned_rows(rows)
+        report = _judge_slots(
+            projected,
+            steps,
+            candidates,
+            mentioned,
+            source_text,
+            history,
+            held_back,
+            confidence,
+            quotes=quotes,
+            keep_unmentioned=False,
+        )
+    else:
         touched, extracted = _sentence_slot_hits(planner, projected, source_text)
-        # 剥基准只跟着这次抽槽。有模型时不调用抽槽，这段不在模型臂执行。
-        if model_benchmark:
-            extracted = {
-                name: value
-                for name, value in extracted.items()
-                if name != "benchmark"
-            }
-            touched = set(touched)
-            touched.discard("benchmark")
         for name, value in extracted.items():
             if value in (None, "", []):
                 continue
             candidates[name] = value
-        mentioned = set(touched)
         for name, row in open_rows.items():
             candidates[name] = row.get("answer")
-    else:
-        mentioned = set()
-    if model_benchmark:
-        if _benchmark_role(source_text):
-            mentioned.add("benchmark")
-            if protocol_benchmark in (None, "", []):
-                candidates["benchmark"] = None
-            else:
-                candidates["benchmark"] = protocol_benchmark
-        else:
-            candidates.pop("benchmark", None)
-    for name in open_rows:
-        mentioned.add(str(name))
-    if source == "model":
-        for name, value in candidates.items():
-            if value in (None, "", []):
-                continue
+        mentioned = set(touched)
+        for name in open_rows:
             mentioned.add(str(name))
-    if source == "template":
-        for key, value in candidates.items():
-            if str(key) == "mode" or value in (None, "", []):
-                continue
-            mentioned.add(str(key))
-    if source != "model":
+        if source == "template":
+            for key, value in candidates.items():
+                if str(key) == "mode" or value in (None, "", []):
+                    continue
+                mentioned.add(str(key))
         confidence = _static_confidence(candidates, source_text)
-    report = _judge_slots(
-        projected,
-        steps,
-        candidates,
-        mentioned,
-        source_text,
-        history,
-        held_back,
-        confidence,
-    )
+        report = _judge_slots(
+            projected,
+            steps,
+            candidates,
+            mentioned,
+            source_text,
+            history,
+            held_back,
+            confidence,
+        )
     rejected = report.get("rejected") if isinstance(report.get("rejected"), dict) else {}
     for name, row in open_rows.items():
         reason = str(rejected.get(name) or "")
@@ -2976,6 +3003,138 @@ def _shown_accepted(steps: Sequence[Any], projected: Sequence[Dict[str, Any]]) -
     return found
 
 
+def _presence_text(slot: Mapping[str, Any]) -> str:
+    """三态。必填、有缺省的选填、其余选填，互斥且穷尽。"""
+
+    if slot.get("required"):
+        return "required"
+    if _has_declared_default(slot):
+        return "optional, default declared"
+    return "optional, may stay empty"
+
+
+def _default_text(slot: Mapping[str, Any]) -> str:
+    """缺省声明。有种类时不用字面值。"""
+
+    kind = str(slot.get("default_kind") or "").strip()
+    if kind:
+        return kind
+    if "default" in slot and slot.get("default") not in (None, ""):
+        return json.dumps(slot.get("default"), ensure_ascii=False, default=str)
+    return ""
+
+
+def _slot_target_line(slot: Mapping[str, Any]) -> str:
+    """填槽目标里的一格。示例标明不是可提交的值。"""
+
+    aliases = slot.get("aliases") if isinstance(slot.get("aliases"), dict) else {}
+    enum = ",".join(str(item) for item in (slot.get("enum") or []))
+    alias_text = ",".join(f"{key}->{value}" for key, value in aliases.items())
+    example = slot.get("example")
+    example_text = "" if example in (None, "") else f"{example} (not a value)"
+    return " ".join(
+        [
+            f"slot: {slot.get('name')}",
+            f"label={slot.get('label') or ''}",
+            f"hint={slot.get('hint') or ''}",
+            f"presence={_presence_text(slot)}",
+            f"type={slot.get('type') or 'string'}",
+            f"element={slot.get('element') or ''}",
+            f"cardinality={slot.get('cardinality') or ''}",
+            f"min_count={slot.get('min_count') or ''}",
+            f"enum={enum}",
+            f"aliases={alias_text}",
+            f"format={slot.get('format') or ''}",
+            f"constraint={slot.get('constraint') or ''}",
+            f"resolve={slot.get('resolve') or ''}",
+            f"default={_default_text(slot)}",
+            f"example={example_text}",
+        ]
+    )
+
+
+def _any_of_prompt_lines(planner: Any, steps: Optional[Sequence[Any]]) -> List[str]:
+    """组约束。没有步骤或没有分组时写 none。"""
+
+    found: List[str] = []
+    seen: Set[Tuple[str, ...]] = set()
+    if planner is None:
+        return ["any_of=none"]
+    for step in steps or []:
+        skill_name = str(getattr(step, "skill_name", "") or "")
+        for group in _any_of_groups(planner, skill_name):
+            key = tuple(group)
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append("any_of=" + "|".join(group))
+    return found or ["any_of=none"]
+
+
+def _outline_with_accepted(outline: str, accepted: Optional[Mapping[str, Any]]) -> str:
+    """提纲正文之后换上 Accepted slots 小节。没有已接受的槽也保留标题。"""
+
+    text = str(outline or "").strip()
+    marker = "Accepted slots:"
+    if marker in text:
+        text = text.split(marker)[0].strip()
+    lines = [marker]
+    for name, value in (accepted or {}).items():
+        lines.append(f"{name}={json.dumps(value, ensure_ascii=False, default=str)}")
+    body = "\n".join(lines)
+    if text:
+        return text + "\n\n" + body + "\n"
+    return body + "\n"
+
+
+def _empty_fill_row(name: str) -> Dict[str, Any]:
+    """未提及的空行。"""
+
+    return {
+        "name": name,
+        "value": "",
+        "quote": "",
+        "mentioned": False,
+        "certainty": "",
+        "basis": "",
+    }
+
+
+def _parse_fill_rows(raw: str, names: Sequence[str]) -> List[Dict[str, Any]]:
+    """有模型填槽的行。非法协议和占位回复变成未提及空行，不走金句。"""
+
+    wanted = [str(name) for name in names if str(name)]
+    empty = [_empty_fill_row(name) for name in wanted]
+    if not raw or "[fake-llm]" in raw:
+        return empty
+    payload = _parse_json(raw)
+    if not isinstance(payload, dict):
+        return empty
+    rows = payload.get("slots")
+    if not isinstance(rows, list):
+        return empty
+    allowed = set(wanted)
+    found: Dict[str, Dict[str, Any]] = {}
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "")
+        if name not in allowed:
+            continue
+        mentioned = item.get("mentioned") is True
+        value = item.get("value")
+        quote = item.get("quote")
+        found[name] = {
+            "name": name,
+            "value": "" if value is None else value,
+            "quote": "" if quote is None else str(quote),
+            "mentioned": mentioned,
+            "certainty": str(item.get("certainty") or "") if mentioned else "",
+            "basis": str(item.get("basis") or ""),
+        }
+    return [found.get(name) or _empty_fill_row(name) for name in wanted]
+
+
 def _fill_prompt(
     planner: Any,
     slots: Sequence[Dict[str, Any]],
@@ -2985,98 +3144,129 @@ def _fill_prompt(
     accepted: Optional[Mapping[str, Any]] = None,
     outline: str = "",
     intent_card: str = "",
+    steps: Optional[Sequence[Any]] = None,
 ) -> str:
-    """一次协议列出投影槽。开头写明目标和字段含义，再给办事原文和历次澄清。
+    """一次把职责、填槽目标、用户事实和输出协议交给填槽模型。
 
-    不再按卡片盖住的槽省略办事原文。修改句另起一行，不写进 ``fill_source``。
-    example 和 constraint 不是值。三处都没有的槽交 null。
+    历次填槽卡按 ``history`` 全文展开。已接受槽值写在提纲的 Accepted slots 小节。
+    有任务时用这一节替换 ``fill_outline`` 末尾的同名小节。
+
+    Parameters
+    ----------
+    planner : planner or None
+        用来读组约束和任务。直接拼提示词时可以是 None。
+    slots : sequence of dict
+        当前投影槽。
+    query : str
+        办事原文。
+    history : sequence of dict, optional
+        整份澄清历史。
+    revision_query : str, optional
+        这一句修改。
+    accepted : mapping, optional
+        本圈开始时已经写下的槽。
+    outline : str, optional
+        近详远略提纲。
+    intent_card : str, optional
+        意图卡题干和回复。
+    steps : sequence, optional
+        用来列 any_of。
+
+    Returns
+    -------
+    str
+        填槽提示词。
     """
 
+    kept = accepted if accepted is not None else {}
+    merged_outline = _outline_with_accepted(outline, kept)
+    task = getattr(planner, "_fill_task", None) if planner is not None else None
+    if task is not None:
+        task.fill_outline = merged_outline
+    card_lines = _history_lines(history)
+    revision = str(revision_query or "").strip()
+    intent = str(intent_card or "").strip()
     lines = [
-        _FILL_PREFIX,
-        "Do not ask questions.",
-        "enum: legal values. Do not pick one the user did not say.",
+        "Slot fill.",
+        "Fill every slot on the list from this turn's user facts, and give the evidence on each row.",
+        "Do not ask the user. Do not declare the fill passed.",
+        "",
+        "When the user adds, replaces, or removes items, submit the complete new value of that slot.",
+        "When the user did not change a slot that already has an accepted value in the outline, still submit one row for it.",
+        "Copy that accepted value. Set mentioned to true, certainty to confirmed, basis to outline, and quote to the outline line you copied.",
+        "A row with mentioned false is unused, even when value is filled in.",
+        "",
+        "Fill target.",
+        "For each slot: name, label, hint, presence, type, element, cardinality, min_count, enum, aliases, format, constraint, resolve, default, example.",
+        "presence is one of: required; optional, default declared; optional, may stay empty.",
+        "example is an illustration, not a value to submit.",
+        "A declared default means an unmentioned slot may be submitted empty. Do not submit that default as a value the user wrote.",
+        "enum: legal values. Do not pick one the user did not use.",
         "aliases: use the mapped value only when the user used that word.",
-        "format, constraint: what a clear value looks like. Not a value to submit.",
-        "example: an illustration. Not a value.",
+        "format and constraint describe a clear value. They are not values to submit.",
         "resolve: how the value is stored, such as an exchange code or weights.",
-        "Submit null when the value is in none of the task sentence, the intent-card reply, and the outline.",
-        "Mark a value pending when it is estimated from the outline.",
-        "Mark a value confirmed when the user already wrote it.",
-        "Leave out a slot that is already under Accepted unless the user changed it.",
+        "",
     ]
     for slot in slots:
-        bits = [f"slot: {slot['name']}", f"type={slot.get('type') or 'string'}"]
-        if slot.get("required"):
-            bits.append("required")
-        if slot.get("enum"):
-            bits.append("enum=" + ",".join(str(item) for item in slot.get("enum") or []))
-        if slot.get("aliases"):
-            bits.append("aliases=" + ",".join(f"{key}->{value}" for key, value in slot.get("aliases").items()))
-        if slot.get("format"):
-            bits.append(f"format={slot.get('format')}")
-        if slot.get("resolve"):
-            bits.append(f"resolve={slot.get('resolve')}")
-        if slot.get("example"):
-            bits.append(f"example={slot.get('example')} (not a value)")
-        if slot.get("constraint"):
-            bits.append(f"constraint={slot.get('constraint')}")
-        lines.append(" ".join(bits))
-    if any(str(slot.get("resolve") or "") == "weights" for slot in slots):
-        lines.append("mode is submitted with weights. It is not a separate slot.")
-    lines.append("Task sentence: the original request. It does not change.")
-    lines.append(str(query or ""))
-    if str(revision_query or "").strip():
-        lines.append("Revision: the change in this turn, when present.")
-        lines.append(str(revision_query))
-    lines.append("Intent card: the question and the user's reply, when this sentence came from one.")
-    if str(intent_card or "").strip():
-        lines.append(str(intent_card).strip())
-    lines.append("Outline: earlier turns. Use it only to estimate a value, and mark that estimate pending.")
-    if str(outline or "").strip():
-        lines.append(str(outline).strip())
-    lines.append(
-        "Clarification history: earlier questions and the user's answers. "
-        "error is why that answer was refused. "
-        "The answer is material to parse again. Split it into slot values. "
-        "Do not submit the answer text unchanged."
+        if not str(slot.get("name") or ""):
+            continue
+        lines.append(_slot_target_line(slot))
+    lines.append("")
+    lines.append("Group constraints:")
+    lines.extend(_any_of_prompt_lines(planner, steps))
+    lines.extend(
+        [
+            "",
+            "The inspector uses these rules. They are not values to submit:",
+            "- A code keeps the exchange suffix required by its contract. The check reads the quote on that row.",
+            "- A date is YYYYMMDD. The check reads the quote on that row.",
+            "- An alias or enum word maps only when the quote shows that the user used it.",
+            "- The number of weights matches the number of holdings after the benchmark code is not counted as a holding.",
+            "- Two history columns do not share one name.",
+            "- A list that mixes stocks and indexes allows only an empty asset_type.",
+            "",
+            "User facts.",
+            "Task sentence is this turn. Fill card is every stored round.",
+            "Task sentence:",
+            str(query or ""),
+            "Revision:",
+            revision or "none",
+            "Intent card:",
+            intent or "none",
+            "Fill card:",
+            "Every fill-card round already stored on this task, in order. Not only the latest round.",
+            "Each round's question, options, and answer are user facts.",
+            "Parse an answer into slot rows. Do not copy the answer text unchanged into value.",
+            "Do not drop or shorten an earlier round.",
+        ]
     )
-    lines.extend(_history_lines(history))
-    lines.append("Accepted: values already kept.")
-    lines.extend(_accepted_lines(accepted))
-    lines.append(
-        "Reply with a JSON object whose keys are the slot names above, plus confidence. "
-        "confidence maps each non-null slot to confirmed or pending."
+    if card_lines:
+        lines.extend(card_lines)
+    else:
+        lines.append("none")
+    lines.extend(
+        [
+            "error is the reason already stored on that answer, when one is stored.",
+            "",
+            "Outline.",
+            "Earlier turns only. This turn's task sentence is not inside the outline.",
+            merged_outline.rstrip("\n"),
+            "Accepted values live only in the Accepted slots section of the outline.",
+            "",
+            "Output.",
+            "Reply with one JSON object. slots is a list with one row for every slot named above.",
+            "Each row has:",
+            "- name",
+            "- value: the standard value, or empty when the slot was not given",
+            "- quote: the wording you used from the task sentence, the fill card, the intent card, or the outline. Empty when there is none",
+            "- mentioned: true only when this row should be read. false when the user did not mention the slot and there is no accepted value to carry",
+            "- certainty: confirmed when the user already wrote the value or you are carrying an accepted outline value; pending when it still needs confirmation; empty when mentioned is false",
+            "- basis: sentence, card, or outline",
+            "Do not omit a slot. Do not add a slot that is not on the list.",
+            "mode belongs inside the weights value. It is not its own row.",
+        ]
     )
     return "\n".join(lines)
-
-
-def _parse_model_slots(raw: str, names: Sequence[str]) -> Optional[Dict[str, Any]]:
-    """模型填槽或点选解析。非法、分类罐头或占位回复返回 ``None``。
-
-    键在协议里且值为 null 时保留，值为 ``None``。键不在协议里则不出现。
-    """
-
-    if not raw or "[fake-llm]" in raw:
-        return None
-    payload = _parse_json(raw)
-    if not isinstance(payload, dict):
-        return None
-    source = payload.get("slots") if isinstance(payload.get("slots"), dict) else payload
-    if not isinstance(source, dict):
-        return None
-    wanted = {str(name) for name in names}
-    if ("job" in payload or "steps" in payload) and not wanted.intersection(source):
-        return None
-    found = {}
-    for name in wanted:
-        if name in source:
-            found[name] = source[name]
-    if source.get("mode") not in (None, ""):
-        found["mode"] = source.get("mode")
-    if not found:
-        return None
-    return found
 
 
 def _read_model_revision(
@@ -3087,10 +3277,10 @@ def _read_model_revision(
     revision_query: str = "",
     outline: str = "",
     intent_card: str = "",
-) -> Tuple[Dict[str, Any], str, Dict[str, str]]:
-    """有模型且没有澄清时的修改句。这一次协议就是候选，不再另叫填槽。
+) -> Tuple[List[Dict[str, Any]], str]:
+    """有模型且没有澄清时的修改句。这一次协议就是每一格一行。
 
-    缺键留给质检：已经收下的值不在这里清掉。协议原文交给这一圈的 debug。
+    缺行记成未提及。协议原文交给这一圈的 debug。
 
     Parameters
     ----------
@@ -3108,10 +3298,11 @@ def _read_model_revision(
     Returns
     -------
     tuple
-        解析出的槽名到值、协议原文，以及槽名到 confirmed 或 pending。
+        每一格一行，以及协议原文。
     """
 
     slots = [slot for slot in projected if str(slot.get("name") or "")]
+    names = [str(slot.get("name") or "") for slot in slots]
     raw = planner.provider.chat(
         _fill_prompt(
             planner,
@@ -3122,10 +3313,10 @@ def _read_model_revision(
             accepted=_shown_accepted(steps, projected),
             outline=outline,
             intent_card=intent_card,
+            steps=steps,
         )
     )
-    parsed = _parse_model_slots(raw, [str(slot.get("name") or "") for slot in slots]) or {}
-    return parsed, str(raw or ""), _protocol_confidence(raw, parsed)
+    return _parse_fill_rows(raw, names), str(raw or "")
 
 
 def _parse_json(text: str) -> Optional[Dict[str, Any]]:
@@ -3851,18 +4042,6 @@ def _benchmark_cue(query: str) -> bool:
         return True
     scrubbed = text.lower().replace("benchmark_output", " ")
     return re.search(r"\bbenchmark\b", scrubbed) is not None
-
-
-def _benchmark_role(query: str) -> bool:
-    """有模型时，协议里的基准要有角色词才收下。
-
-    角色词是「基准」「相对」或单词 benchmark。不在这里切出是哪一只代码。
-    """
-
-    text = str(query or "")
-    if "基准" in text or "相对" in text:
-        return True
-    return _benchmark_cue(text)
 
 
 def _parse_benchmark(query: str) -> str:

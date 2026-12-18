@@ -10,6 +10,8 @@
 # ======================================
 
 import json
+
+from tests.fill_protocol import fill_protocol
 import tempfile
 import unittest
 
@@ -67,8 +69,7 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         fake = FakeLLMProvider(
             replies=[
                 protocol_reply(screen, "research.screen"),
-                json.dumps(
-                    {
+                fill_protocol({
                         "industry": "银行业",
                         "lookback_days": 20,
                         "threshold": 0.1,
@@ -79,14 +80,12 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
                             "threshold": "confirmed",
                             "metric": "confirmed",
                         },
-                    },
-                    ensure_ascii=False,
-                ),
+                    }),
                 json.dumps(polish, ensure_ascii=False),
             ]
         )
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(screen, mode="plan")
-        fill_prompts = [text for text in fake.prompts if text.startswith("Slot protocol.")]
+        fill_prompts = [text for text in fake.prompts if text.startswith("Slot fill.")]
         slot_lines = [
             line.split(":", 1)[1].strip().split()[0]
             for text in fill_prompts
@@ -138,7 +137,7 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         chinese = FakeLLMProvider(
             replies=[
                 protocol_reply(bare, "research.screen"),
-                json.dumps({
+                fill_protocol({
                     "industry": "银行业",
                     "lookback_days": 20,
                     "threshold": 0.1,
@@ -147,7 +146,7 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
                         "lookback_days": "confirmed",
                         "threshold": "confirmed",
                     },
-                }, ensure_ascii=False),
+                }),
                 json.dumps({
                     "questions": [{
                         "name": "metric",
@@ -208,10 +207,7 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         print("\n[TestAi04A6] 点选留在提示，候选跟协议")
         session = ConversationState.empty("a6-option")
         session.start_task(query="筛股 20d 10% 银行业", job="research.screen")
-        fake = FakeLLMProvider(replies=[json.dumps(
-            {"metric": "gain", "confidence": {"metric": "confirmed"}},
-            ensure_ascii=False,
-        )])
+        fake = FakeLLMProvider(replies=[fill_protocol({"metric": "gain", "confidence": {"metric": "confirmed"}})])
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(
             "筛股 20d 10% 银行业",
             mode="plan",
@@ -231,7 +227,7 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
             for row in accepted
             if isinstance(row, dict)
         ]
-        prompt = next((text for text in fake.prompts if text.startswith("Slot protocol.")), "")
+        prompt = next((text for text in fake.prompts if text.startswith("Slot fill.")), "")
         print(" pending:", [item.get("name") for item in pending])
         print(" metrics:", metrics)
         print(" prompt has drawdown:", "drawdown" in prompt)
@@ -322,14 +318,11 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         fake = FakeLLMProvider(
             replies=[
                 protocol_reply(fetch, "data.read"),
-                json.dumps(
-                    {
+                fill_protocol({
                         "names": "industry,stock_name",
                         "shares": "000001.SZ",
                         "confidence": {"names": "confirmed", "shares": "confirmed"},
-                    },
-                    ensure_ascii=False,
-                ),
+                    }),
             ]
         )
         canned = Planner(self.registry, provider=fake, env_facts={}).build_plan(
@@ -412,7 +405,7 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         opened = FakeLLMProvider(
             replies=[
                 json.dumps({"steps": steps}),
-                json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
+                fill_protocol({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
             ]
         )
         dry = Planner(self.registry, provider=opened, env_facts={}).build_plan(
@@ -452,7 +445,7 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         fake = FakeLLMProvider(
             replies=[
                 json.dumps({"steps": rough}, ensure_ascii=False),
-                json.dumps({
+                fill_protocol({
                     "shares": "000300.SH",
                     "freq": "d",
                     "confidence": {"shares": "confirmed", "freq": "confirmed"},
@@ -472,7 +465,7 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
             mode="plan",
             parsed=open_parsed(asked),
         )
-        protocol = next(text for text in fake.prompts if str(text).startswith("Slot protocol"))
+        protocol = next(text for text in fake.prompts if str(text).startswith("Slot fill"))
         protocol_slots = [
             line.split()[1] for line in protocol.splitlines() if line.startswith("slot:")
         ]
@@ -523,8 +516,7 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         opened = FakeLLMProvider(
             replies=[
                 json.dumps({"steps": ready}, ensure_ascii=False),
-                json.dumps(
-                    {
+                fill_protocol({
                         "shares": "000300.SH",
                         "freq": "d",
                         "htype_names": "close",
@@ -535,8 +527,7 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
                             "htype_names": "confirmed",
                             "start": "confirmed",
                         },
-                    }
-                ),
+                    }),
             ]
         )
         dry = Planner(self.registry, provider=opened, env_facts={}).build_plan(
@@ -647,7 +638,7 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         fake = FakeLLMProvider(
             replies=[
                 json.dumps({"steps": linked}),
-                json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
+                fill_protocol({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
             ]
         )
         plan = Planner(self.registry, provider=fake, env_facts={}).build_plan(
@@ -731,7 +722,7 @@ class TestAi04A6SlotsFromGraph(unittest.TestCase):
         bound = FakeLLMProvider(
             replies=[
                 json.dumps({"steps": empty}),
-                json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
+                fill_protocol({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
             ]
         )
         dry = Planner(self.registry, provider=bound, env_facts={}).build_plan(

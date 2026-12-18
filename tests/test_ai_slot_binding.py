@@ -14,6 +14,8 @@ import unittest
 
 import json
 
+from tests.fill_protocol import fill_protocol
+
 from qteasy_ai.app import build_default_registry
 from qteasy_ai.intents import IntentCatalog
 from qteasy_ai.planner import Planner
@@ -188,7 +190,7 @@ class TestSlotMention(unittest.TestCase):
     def _fill(self, sentence: str, protocol: dict):
         planner = Planner(
             build_default_registry(),
-            provider=FakeLLMProvider(replies=[json.dumps(protocol), _card_reply()]),
+            provider=FakeLLMProvider(replies=[fill_protocol(protocol), _card_reply()]),
             env_facts={},
         )
         history = planner._make_step(
@@ -273,7 +275,18 @@ class TestSlotMention(unittest.TestCase):
         sentence = "600519 和 000858 做一条等权组合，基准"
         _planner, extras = self._fill(
             sentence,
-            {"benchmark": None, "benchmark_output": None, "freq": None, "asset_type": None},
+            {
+                "slots": [
+                    {
+                        "name": "benchmark",
+                        "value": "",
+                        "quote": "基准",
+                        "mentioned": True,
+                        "certainty": "confirmed",
+                        "basis": "sentence",
+                    }
+                ]
+            },
         )
         names = _pending_names(extras)
         print(" names:", names)
@@ -359,14 +372,11 @@ class TestFetchWiring(unittest.TestCase):
             provider=FakeLLMProvider(
                 replies=[
                     json.dumps(payload),
-                    json.dumps(
-                        {
+                    fill_protocol({
                             "shares": "600519.SH,000858.SZ",
                             "htype_names": "close",
                             "confidence": {"shares": "confirmed", "htype_names": "confirmed"},
-                        },
-                        ensure_ascii=False,
-                    ),
+                        }),
                     _card_reply(),
                 ]
             ),

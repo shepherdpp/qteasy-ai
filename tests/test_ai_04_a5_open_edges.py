@@ -10,6 +10,8 @@
 # ======================================
 
 import json
+
+from tests.fill_protocol import fill_protocol
 import unittest
 
 from qteasy_ai.app import build_default_registry
@@ -169,7 +171,7 @@ class TestAi04A5OpenEdges(unittest.TestCase):
             self.registry,
             steps,
             query="xyzzy unmatched formula 12345 000300.SH",
-            fill=json.dumps({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
+            fill=fill_protocol({"shares": "000300.SH", "confidence": {"shares": "confirmed"}}),
         )
         names = [step.skill_name for step in plan.steps]
         depends = [list(step.depends_on) for step in plan.steps]

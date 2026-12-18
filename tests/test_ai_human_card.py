@@ -9,6 +9,8 @@
 # ======================================
 
 import json
+
+from tests.fill_protocol import fill_protocol
 import subprocess
 import sys
 import tempfile
@@ -850,14 +852,11 @@ class TestAiHumanCardClarify(unittest.TestCase):
             asst.planner.provider = FakeLLMProvider(
                 replies=[
                     protocol_reply(follow, "data.refill", "revise"),
-                    json.dumps(
-                        {
+                    fill_protocol({
                             "start": "20180101",
                             "end": "20201231",
                             "confidence": {"start": "confirmed", "end": "confirmed"},
-                        },
-                        ensure_ascii=False,
-                    ),
+                        }),
                     asked,
                 ]
             )
@@ -897,7 +896,9 @@ class TestAiHumanCardClarify(unittest.TestCase):
         fake = FakeLLMProvider(
             replies=[
                 protocol_reply(query, "data.summary"),
-                json.dumps({"shares": "000300.SH"}, ensure_ascii=False),
+                fill_protocol(
+                    {"shares": "000300.SH", "confidence": {"shares": "pending"}}
+                ),
             ]
         )
         with tempfile.TemporaryDirectory() as temp_dir:
