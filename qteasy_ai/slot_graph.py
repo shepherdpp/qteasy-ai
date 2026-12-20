@@ -1505,13 +1505,15 @@ def _rule_weight_count(
     if bench:
         codes = [code for code in codes if code.upper() != bench.upper()]
     weights = _as_weight_list(_prospective_value("weights", report, snapshot))
+    withheld = report.get("withheld") if isinstance(report.get("withheld"), dict) else {}
+    if "weights" in withheld:
+        return
     if not codes or not weights or len(codes) == len(weights):
         return
-    if not isinstance(accepted, dict) or "weights" not in accepted:
-        return
-    accepted.pop("weights", None)
     rejected = report.setdefault("rejected", {})
     rejected["weights"] = "Weight count does not match the holdings."
+    if isinstance(accepted, dict):
+        accepted.pop("weights", None)
 
 
 def _rule_mixed_asset(
@@ -1539,12 +1541,14 @@ def _rule_mixed_asset(
         return
     if not str(asset or "").strip():
         return
-    accepted = report.get("accepted") if isinstance(report.get("accepted"), dict) else {}
-    if "asset_type" not in accepted:
+    withheld = report.get("withheld") if isinstance(report.get("withheld"), dict) else {}
+    if "asset_type" in withheld:
         return
-    accepted.pop("asset_type", None)
+    accepted = report.get("accepted") if isinstance(report.get("accepted"), dict) else {}
     rejected = report.setdefault("rejected", {})
     rejected["asset_type"] = "A mixed stock and index list only allows an empty asset type."
+    if isinstance(accepted, dict):
+        accepted.pop("asset_type", None)
 
 
 def _rule_same_history_column(
@@ -1787,8 +1791,9 @@ def _static_fill_candidates(
             if not isinstance(row, dict):
                 continue
             name = str(row.get("name") or "")
-            if name:
-                found[name] = row.get("answer")
+            answer = row.get("answer")
+            if name and answer not in (None, "", []):
+                found[name] = answer
         return found, "card", ""
     found = _exact_sentence_candidates(sentence)
     return found, "template", sentence if found else ""
@@ -2171,91 +2176,170 @@ def _suggested_lines(value: Any) -> List[str]:
     return ["" if value is None else str(value)]
 
 
-def _card_prompt(
+def _copy_report_map(raw: Any) -> Dict[str, Any]:
+    """拷贝报告里的一格字典。出题改这份拷贝，不改调用方的报告。"""
+
+    copied: Dict[str, Any] = {}
+    if not isinstance(raw, Mapping):
+        return copied
+    for name, item in raw.items():
+        copied[str(name)] = dict(item) if isinstance(item, dict) else item
+    return copied
+
+
+def _assemble_clarify_input(
+    report: Mapping[str, Any],
+    projected: Sequence[Dict[str, Any]],
     sentence: str,
     history: Sequence[Dict[str, Any]],
-    accepted: Mapping[str, Any],
-    rejected: Mapping[str, str],
-    projected: Sequence[Dict[str, Any]],
-    outline: str = "",
-    withheld: Optional[Mapping[str, Any]] = None,
-) -> str:
-    """出卡提示词。被拒槽和暂扣槽各准备一题，建议值按暂扣原样带上。"""
+    outline: str,
+    plan_id: str,
+    job: str,
+) -> Dict[str, Any]:
+    """只装澄清输入包。不填槽，不判对错，不出题。"""
 
+    text = str(sentence or "")
+    return {
+        "accepted": _copy_report_map(report.get("accepted") if isinstance(report, Mapping) else {}),
+        "withheld": _copy_report_map(report.get("withheld") if isinstance(report, Mapping) else {}),
+        "rejected": _copy_report_map(report.get("rejected") if isinstance(report, Mapping) else {}),
+        "projected": projected,
+        "sentence": text,
+        "history": history,
+        "outline": outline,
+        "plan_id": str(plan_id or ""),
+        "job": str(job or ""),
+        "language": "Chinese" if _CJK.search(text) else "English",
+    }
+
+
+def _inspection_slots(packet: Mapping[str, Any]) -> List[Tuple[str, str, str]]:
+    """Inspection 槽顺序：先拒绝，再只在暂扣里的槽。"""
+
+    rejected = packet.get("rejected") if isinstance(packet.get("rejected"), Mapping) else {}
+    withheld = packet.get("withheld") if isinstance(packet.get("withheld"), Mapping) else {}
+    rows: List[Tuple[str, str, str]] = []
+    for name, reason in rejected.items():
+        text = str(reason or "")
+        conclusion = "missing" if text == _MISSING else "invalid"
+        rows.append((str(name), conclusion, text))
+    for name in withheld:
+        if str(name) in rejected:
+            continue
+        rows.append((str(name), "withheld", ""))
+    return rows
+
+
+def _card_prompt(packet: Mapping[str, Any]) -> str:
+    """出卡提示词。只读澄清输入包，按五块出题。"""
+
+    projected = list(packet.get("projected") or [])
     by_name = {str(slot.get("name") or ""): slot for slot in projected}
+    withheld = packet.get("withheld") if isinstance(packet.get("withheld"), Mapping) else {}
+    accepted = packet.get("accepted") if isinstance(packet.get("accepted"), Mapping) else {}
+    history = packet.get("history") if isinstance(packet.get("history"), Sequence) else []
+    outline = str(packet.get("outline") or "")
+    sentence = str(packet.get("sentence") or "")
+    plan_id = str(packet.get("plan_id") or "")
+    job = str(packet.get("job") or "")
+    language = str(packet.get("language") or "")
     lines = [
         "Clarification protocol.",
-        "Write the questions the user will see. Do not fill slots and do not choose the answer.",
+        "Duty.",
+        "Ask only. Do not fill a slot. Do not choose the answer. Do not change the inspection report.",
+        "Ask only about slots listed under Inspection. Do not ask about Accepted slots.",
         (
-            "For every rejected slot and every pending slot, write one question in the user's language. "
-            "explanation says why you ask and what the suggested value is. "
-            "options are likely choices: id from the legal ids below, or the suggested code when contract is empty. "
-            "label in the user's language. "
-            "open is the label of a free-text answer. Do not ask about Accepted slots."
+            "When you explain a question, use that slot's inspection reason and the Accepted slots "
+            "to say how this slot relates to the others."
         ),
-        "reason: why this round was refused. Explain it. The card shows this text separately.",
-        (
-            "contract, enum: legal ids you may offer. "
-            "If contract is empty, offer choices that fit format and constraint."
-        ),
-        "format, constraint: the rule to explain.",
-        "example: an illustration to mention, not a preselected answer.",
-        "default: the declared default. Offer it when the user has not given a value.",
-        "Task sentence: the original request. It does not change.",
-        str(sentence or ""),
-        (
-            "Clarification history: earlier questions and the user's answers. "
-            "error is why that answer was refused."
-        ),
+        "Do not re-check whether a value is legal. Do not change the report.",
+        "",
+        "Inspection.",
+        "Read the report as follows.",
+        "withheld: the value is held back and still needs the user's confirmation.",
+        "invalid: the value was refused. reason is why.",
+        "missing: the slot has no value. reason is 缺值.",
+        "Each slot below is one question.",
     ]
-    lines.extend(_history_lines(history))
-    lines.append("Accepted: values already kept. Do not ask about these.")
-    shown = {}
-    for name, item in accepted.items():
-        if isinstance(item, dict):
-            shown[name] = item.get("value")
-    lines.extend(_accepted_lines(shown))
-    lines.append("Rejected: slots that failed this round. Write one question for each.")
-    for name, reason in rejected.items():
-        slot = by_name.get(str(name)) or {"name": str(name)}
+    inspection = _inspection_slots(packet)
+    for name, conclusion, reason in inspection:
+        lines.append(f"name={name}")
+        lines.append(f"conclusion={conclusion}")
+        lines.append(f"reason={reason}")
+        if conclusion == "withheld":
+            item = withheld.get(name)
+            value = item.get("value") if isinstance(item, dict) and "value" in item else item
+            lines.extend(_suggested_lines(value))
+    lines.extend(
+        [
+            "",
+            "Slot contract.",
+            "Only slots listed under Inspection, in the same order.",
+        ]
+    )
+    for name, _conclusion, _reason in inspection:
+        slot = by_name.get(name) or {"name": name}
+        lines.append(f"label={slot.get('label') or ''}")
+        lines.append(f"hint={slot.get('hint') or ''}")
+        lines.append(f"format={slot.get('format') or ''}")
+        lines.append(f"constraint={slot.get('constraint') or ''}")
+        lines.append(f"example={slot.get('example') or ''}")
         examples = [str(item) for item in (slot.get("dtype_examples") or [])]
         subset_name = str(slot.get("dtype_subset") or "").strip()
         if examples and not subset_name:
             ids: List[str] = []
-            lines.append("examples=" + ",".join(examples) + " (not the full catalog)")
         else:
-            ids = [str(item.get("id")) for item in _options_for(str(name), slot)]
-        lines.append(f"name={name}")
-        lines.append(f"reason={reason}")
-        lines.append("contract=" + ",".join(ids))
-        if slot.get("format"):
-            lines.append(f"format={slot.get('format')}")
-        if slot.get("example"):
-            lines.append(f"example={slot.get('example')}")
-        if slot.get("constraint"):
-            lines.append(f"constraint={slot.get('constraint')}")
-        if slot.get("enum"):
-            lines.append("enum=" + ",".join(str(item) for item in slot.get("enum") or []))
+            ids = [str(item.get("id")) for item in _options_for(name, slot)]
+        lines.append("legal ids=" + ",".join(ids))
+        if examples and not subset_name:
+            lines.append("examples=" + ",".join(examples) + " (not the full catalog)")
         if _has_declared_default(slot):
             lines.append(f"default={_default_label(slot)}")
-    held = withheld if isinstance(withheld, dict) else {}
-    lines.append("Pending: slots kept back. Write one question for each.")
-    for name, item in held.items():
-        lines.append(f"name={name}")
-        value = item.get("value") if isinstance(item, dict) and "value" in item else item
-        lines.extend(_suggested_lines(value))
-    lines.append("Outline: earlier turns. Use it only to estimate. Do not copy it into a code.")
-    if str(outline or "").strip():
-        lines.append(str(outline).strip())
-    lines.append("Reply with one question object per rejected slot and per pending slot:")
-    lines.append(
-        '{"questions":[{"name":"<slot>","explanation":"...","options":'
-        '[{"id":"...","label":"..."}],"open":{"label":"..."}}]}'
+    lines.extend(
+        [
+            "Offer the declared default as an option when the user has not given a value.",
+            "example is an illustration, not a preselected answer.",
+            "When legal ids are empty, keep the suggested code as an option id.",
+            "Legal ids, a declared default, and a withheld suggested value are the main choices.",
+            "You may also offer a candidate the user already wrote in the task sentence, an earlier answer, or the outline.",
+            "Write each label in the user's language.",
+            "An option is for the user to click. It is not a slot value.",
+            "Do not preselect an option. Do not choose for the user.",
+            "Always keep the free-text open input.",
+            "",
+            "User context.",
+            f"Language: {language}",
+            "Plan: none" if not plan_id and not job else f"Plan: {plan_id} {job}".rstrip(),
+            "Task sentence:",
+            sentence,
+            "Clarification history. reason is the text already shown on that question when the user answered.",
+        ]
     )
-    lines.append("name may be a rejected slot or a pending slot.")
-    lines.append(
-        "When contract is empty, keep the suggested code as an option id. "
-        "Do not drop that id because it is not in the contract."
+    history_lines = _history_lines(history)
+    if history_lines:
+        lines.extend(history_lines)
+    else:
+        lines.append("none")
+    lines.append("Accepted slots. Do not ask about these. Use them when you explain a related question.")
+    shown = {}
+    for name, item in accepted.items():
+        if isinstance(item, dict) and "value" in item:
+            shown[name] = item.get("value")
+        else:
+            shown[name] = item
+    lines.extend(_accepted_lines(shown))
+    lines.append("Outline:")
+    if outline.strip():
+        lines.append(outline.strip())
+    lines.extend(
+        [
+            "",
+            "Output.",
+            "Reply with one JSON object only:",
+            '{"questions":[{"name":"<slot>","explanation":"...","options":[{"id":"...","label":"..."}],"open":{"label":"..."}}]}',
+            "name must be a slot listed under Inspection.",
+            "If the reply is not this JSON, do not invent questions and do not fill slots.",
+        ]
     )
     return "\n".join(lines)
 
@@ -2319,34 +2403,19 @@ def _parse_card_questions(
 
 def _model_clarification(
     planner: Any,
-    projected: Sequence[Dict[str, Any]],
-    sentence: str,
-    history: Sequence[Dict[str, Any]],
-    accepted: Mapping[str, Any],
-    rejected: Mapping[str, str],
-    outline: str = "",
-    withheld: Optional[Mapping[str, Any]] = None,
+    packet: Mapping[str, Any],
 ) -> List[Dict[str, Any]]:
     """有模型时只出一次引导问句。被拒或暂扣才叫。写到的槽留下，没写到的不补。"""
 
-    held = withheld if isinstance(withheld, dict) else {}
+    rejected = packet.get("rejected") if isinstance(packet.get("rejected"), Mapping) else {}
+    held = packet.get("withheld") if isinstance(packet.get("withheld"), Mapping) else {}
     if not rejected and not held:
         return []
     debug = getattr(planner, "_fill_debug_entry", None)
     if not isinstance(debug, dict):
         debug = {}
         planner._fill_debug_entry = debug
-    raw = planner.provider.chat(
-        _card_prompt(
-            sentence,
-            history,
-            accepted,
-            rejected,
-            projected,
-            outline=outline,
-            withheld=held,
-        )
-    )
+    raw = planner.provider.chat(_card_prompt(packet))
     debug["card_protocol"] = str(raw or "")
     return _parse_card_questions(raw, rejected, withheld=held) or []
 
@@ -2417,13 +2486,7 @@ def _pending_estimate_rows(
 
 def _author_clarification(
     planner: Any,
-    projected: Sequence[Dict[str, Any]],
-    sentence: str,
-    history: Sequence[Dict[str, Any]],
-    accepted: Mapping[str, Any],
-    rejected: Mapping[str, str],
-    outline: str = "",
-    withheld: Optional[Mapping[str, Any]] = None,
+    packet: Mapping[str, Any],
 ) -> List[Dict[str, Any]]:
     """有拒绝或暂扣才出卡。模型没写到的暂扣，以及无模型的暂扣，补一条估算题。不写槽。"""
 
@@ -2431,6 +2494,10 @@ def _author_clarification(
     if not isinstance(debug, dict):
         debug = {}
         planner._fill_debug_entry = debug
+    projected = list(packet.get("projected") or [])
+    sentence = str(packet.get("sentence") or "")
+    rejected = packet.get("rejected") if isinstance(packet.get("rejected"), Mapping) else {}
+    withheld = packet.get("withheld") if isinstance(packet.get("withheld"), Mapping) else {}
     provider = getattr(planner, "provider", None)
     if provider is None:
         if rejected:
@@ -2439,16 +2506,7 @@ def _author_clarification(
         else:
             rows = []
     else:
-        rows = _model_clarification(
-            planner,
-            projected,
-            sentence,
-            history,
-            accepted,
-            rejected,
-            outline=outline,
-            withheld=withheld,
-        )
+        rows = _model_clarification(planner, packet)
     return rows + _pending_estimate_rows(sentence, withheld, rows, rejected)
 
 
@@ -2640,16 +2698,23 @@ def _fill_graph(
     withheld = report.get("withheld") if isinstance(report.get("withheld"), dict) else {}
     need_card = bool(rejected) or bool(item_rows) or bool(withheld)
     if need_card:
-        pending = _author_clarification(
-            planner,
+        task_ident = getattr(planner, "_fill_task", None)
+        if task_ident is not None:
+            plan_id = str(getattr(task_ident, "plan_id", "") or "")
+            job_name = str(getattr(task_ident, "job", "") or "") or str(job or "")
+        else:
+            plan_id = ""
+            job_name = str(job or "")
+        packet = _assemble_clarify_input(
+            report,
             projected,
             sentence,
             history,
-            report.get("accepted") or {},
-            rejected,
-            outline=outline,
-            withheld=withheld,
+            outline,
+            plan_id,
+            job_name,
         )
+        pending = _author_clarification(planner, packet)
         if getattr(planner, "provider", None) is None:
             seen = {str(item.get("name") or "") + ":" + str(item.get("index") or "") for item in pending}
             named = {str(item.get("name") or "") for item in pending}
@@ -3303,7 +3368,7 @@ def _history_lines(history: Optional[Sequence[Dict[str, Any]]]) -> List[str]:
             lines.append(
                 "answer=" + json.dumps(row.get("answer"), ensure_ascii=False, default=str)
             )
-            lines.append(f"error={row.get('error') or ''}")
+            lines.append(f"reason={row.get('reason') or ''}")
     return lines
 
 
@@ -3562,7 +3627,7 @@ def _fill_prompt(
             intent or "none",
             "Fill card:",
             "Every fill-card round already stored on this task, in order. Not only the latest round.",
-            "Each round's question, options, and answer are user facts.",
+            "Each round's question, options, answer, and reason are user facts.",
             "Parse an answer into slot rows. Do not copy the answer text unchanged into value.",
             "Do not drop or shorten an earlier round.",
         ]
@@ -3573,7 +3638,7 @@ def _fill_prompt(
         lines.append("none")
     lines.extend(
         [
-            "error is the reason already stored on that answer, when one is stored.",
+            "reason is the text already shown on that question when the user answered. Do not copy answer into value.",
             "",
             "Outline.",
             "Earlier turns only. This turn's task sentence is not inside the outline.",

@@ -1835,6 +1835,41 @@ class TestAiWorkbenchWeb(unittest.TestCase):
             self.assertIn("data-open-artifact-title", click)
             self.assertIn("openArtifactTab(art)", click)
 
+    def test_empty_clarify_option_source_locks(self) -> None:
+        """空选项从渲染到提交都能交出空串。锁只扫填槽澄清函数片段。"""
+
+        print("\n[TestAiWorkbenchWeb] 空选项源码锁")
+        src = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+        options = src.split("function renderClarifyStepOptions")[1].split("function exampleFromRow")[0]
+        click = src.split("function onChatClick")[1].split("function clarifyPendingItems")[0]
+        label = src.split("function optionLabelFor")[1].split("function sealLocalClarify")[0]
+        seal = src.split("function sealLocalClarify")[1].split("function clarifyDraftValue")[0]
+        draft = src.split("function clarifyDraftValue")[1].split("function clarifyDraftReady")[0]
+        ready = src.split("function clarifyDraftReady")[1].split("function clarifyAllDraftsReady")[0]
+        all_ready = src.split("function clarifyAllDraftsReady")[1].split("function submitClarification")[0]
+        submit = src.split("function submitClarification")[1].split("function syncClarifyWizardControls")[0]
+        sync = src.split("function syncClarifyWizardControls")[1].split("function submitParamEdits")[0]
+        render = src.split("function renderClarification")[1].split("function renderPlanCard")[0]
+        print(" options keeps empty id:", 'data-clarify-option="${escapeAttr(item.id)}"' in options)
+        print(" draft no-draft return:", "return null" in draft)
+        print(" ready chip:", 'kind === "chip"' in ready)
+        self.assertIn('data-clarify-option="${escapeAttr(item.id)}"', options)
+        self.assertNotIn("if (!id) return", options)
+        self.assertNotIn("item.id || item.label", options)
+        self.assertNotIn('index !== "" && oid', click)
+        self.assertNotIn("if (clarifyDraftValue(index) &&", click)
+        self.assertNotIn('return ""', draft)
+        self.assertIn("draft.value", draft)
+        self.assertIn("function clarifyDraftReady", src)
+        self.assertIn('kind === "chip"', ready)
+        self.assertNotIn("Boolean(clarifyDraftValue(index))", all_ready)
+        self.assertNotIn("Boolean(clarifyDraftValue(index))", render)
+        self.assertNotIn("Boolean(clarifyDraftValue(index))", sync)
+        self.assertNotIn("answers.some((value) => !value)", submit)
+        self.assertIn("sendControlAnswers", submit)
+        self.assertNotIn('if (!chosen) return ""', label)
+        self.assertNotIn("if (text) payload.answer", seal)
+
 
 if __name__ == "__main__":
     unittest.main()

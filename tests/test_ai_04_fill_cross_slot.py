@@ -19,6 +19,7 @@ from qteasy_ai.provider import FakeLLMProvider
 from qteasy_ai.session import ConversationState
 from qteasy_ai.slot_graph import (
     _PROSPECTIVE_UNAVAILABLE,
+    _apply_judged,
     _assemble_qc_input,
     _fill_cycle,
     _fill_graph,
@@ -360,6 +361,54 @@ class TestFillCrossSlot(unittest.TestCase):
         self.assertIn("asset_type", pending_report["accepted"])
         self.assertNotIn("asset_type", pending_report["rejected"])
         self.assertEqual(pending_report["accepted"]["asset_type"]["value"], "E")
+
+    def test_leftover_asset_type_is_rejected_when_unmentioned(self) -> None:
+        """步骤上已有 E。本轮只交混合持有。报告拒绝资产类型，写入后不再留着 E。"""
+
+        print("\n[TestFillCrossSlot] 遗留资产类型未提及仍拒绝")
+        holdings = "000001.SZ,000300.SH"
+        found = self._cycle(
+            [_KLINE],
+            [_row("shares", holdings)],
+            "股票和指数",
+            {"asset_type": "E"},
+        )
+        report = found["report"]
+        print(" rejected asset:", report["rejected"].get("asset_type"))
+        print(" accepted asset:", report["accepted"].get("asset_type"))
+        print(" accepted shares:", _codes((report["accepted"].get("shares") or {}).get("value")))
+        self.assertEqual(report["rejected"].get("asset_type"), _MIXED)
+        self.assertNotIn("asset_type", report["accepted"])
+        _apply_judged(found["planner"], found["steps"], found["projected"], report, {})
+        written = (found["steps"][0].inputs or {}).get("asset_type")
+        print(" written asset:", written)
+        self.assertNotEqual(written, "E")
+        self.assertIn(written, (None, "", []))
+
+    def test_leftover_weights_are_rejected_when_unmentioned(self) -> None:
+        """步骤上两只持有和两只权重。本轮只交三只持有。报告拒绝权重。"""
+
+        print("\n[TestFillCrossSlot] 遗留权重未提及仍拒绝")
+        seeded = {
+            "shares": [_holding("000001.SZ"), _holding("000002.SZ")],
+            "weights": [0.5, 0.5],
+        }
+        found = self._cycle(
+            [_KLINE, _PORTFOLIO],
+            [_row("shares", "000001.SZ,000002.SZ,000063.SZ")],
+            "改成三只",
+            seeded,
+        )
+        report = found["report"]
+        print(" rejected weights:", report["rejected"].get("weights"))
+        print(" accepted weights:", report["accepted"].get("weights"))
+        print(" accepted shares:", _codes((report["accepted"].get("shares") or {}).get("value")))
+        self.assertEqual(report["rejected"].get("weights"), _COUNT)
+        self.assertNotIn("weights", report["accepted"])
+        _apply_judged(found["planner"], found["steps"], found["projected"], report, {})
+        written = (found["steps"][1].inputs or {}).get("weights")
+        print(" written weights:", written)
+        self.assertIn(written, (None, "", []))
 
     def test_static_path_uses_the_same_report(self) -> None:
         """无模型走同一入口。未提及仍是原原因。接受后的基准留在持有里。"""

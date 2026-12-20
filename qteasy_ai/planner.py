@@ -1017,6 +1017,8 @@ class Planner:
                 replaced = [dict(row) for row in kept]
                 carry = kept
         package["executable"] = True
+        if task is not None and plan_id:
+            task.plan_id = str(plan_id)
         steps, gate_extras = self._apply_post_candidate_gates(
             steps,
             query=compose_query,

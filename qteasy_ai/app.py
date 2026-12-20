@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .ask_engine import AskEngine, AskResponse, build_ask_history_index
 from .config import DEFAULT_PROVIDER_TIMEOUT, ConfigCenter
@@ -233,32 +233,50 @@ def _append_clarify_history(
     pending: Any,
     card_text: Dict[str, str],
     card_items: Dict[str, Any],
+    answers: Optional[Sequence[Any]] = None,
 ) -> None:
-    """把这一次已经回答的格子追加进历次澄清。新回答的 error 先留空。"""
+    """把这一次已经回答的格子追加进历次澄清。当时原因抄到 reason，error 先留空。"""
 
-    rows = pending.get("pending") if isinstance(pending, dict) else None
-    by_name: Dict[str, Dict[str, Any]] = {}
-    for row in rows or []:
-        if isinstance(row, dict) and str(row.get("name") or ""):
-            by_name.setdefault(str(row.get("name")), row)
+    rows = [item for item in ((pending.get("pending") if isinstance(pending, dict) else None) or []) if isinstance(item, dict)]
     slots: List[Dict[str, Any]] = []
-    answers: Dict[str, Any] = {}
-    answers.update(card_text or {})
-    answers.update(card_items or {})
-    for name, answer in answers.items():
-        key = str(name or "")
-        if not key or answer in (None, "", []):
-            continue
-        row = by_name.get(key) or {}
-        slots.append(
-            {
-                "name": key,
-                "prompt": str(row.get("prompt") or ""),
-                "options": [dict(item) for item in (row.get("options") or []) if isinstance(item, dict)],
-                "answer": answer,
-                "error": "",
-            }
-        )
+    if answers is not None:
+        values = list(answers)
+        if len(values) != len(rows):
+            return
+        for row, answer in zip(rows, values):
+            slots.append(
+                {
+                    "name": str(row.get("name") or ""),
+                    "prompt": str(row.get("prompt") or ""),
+                    "options": [dict(item) for item in (row.get("options") or []) if isinstance(item, dict)],
+                    "answer": answer,
+                    "reason": str(row.get("error") or ""),
+                    "error": "",
+                }
+            )
+    else:
+        by_name: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            if str(row.get("name") or ""):
+                by_name.setdefault(str(row.get("name")), row)
+        patched: Dict[str, Any] = {}
+        patched.update(card_text or {})
+        patched.update(card_items or {})
+        for name, answer in patched.items():
+            key = str(name or "")
+            if not key or answer in (None, "", []):
+                continue
+            row = by_name.get(key) or {}
+            slots.append(
+                {
+                    "name": key,
+                    "prompt": str(row.get("prompt") or ""),
+                    "options": [dict(item) for item in (row.get("options") or []) if isinstance(item, dict)],
+                    "answer": answer,
+                    "reason": str(row.get("error") or ""),
+                    "error": "",
+                }
+            )
     if not slots:
         return
     history = [dict(item) for item in (getattr(task, "clarify_history", None) or []) if isinstance(item, dict)]
@@ -2228,7 +2246,7 @@ class QteasyAssistant:
             return self._composer_parse(state, asked, prior_messages, profile, debug)
 
         if inbound == "control" and state.task is not None:
-            _append_clarify_history(state.task, pending, card_text, card_items)
+            _append_clarify_history(state.task, pending, card_text, card_items, answers=clarify_answers)
         plan = self.planner.build_plan(
             asked or query,
             mode="plan",

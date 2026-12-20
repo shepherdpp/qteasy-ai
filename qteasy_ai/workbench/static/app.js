@@ -1908,10 +1908,10 @@ function onChatClick(ev) {
     }
     return;
   }
-  if (t.id === "btn-clarify-next") {
+    if (t.id === "btn-clarify-next") {
     const pending = clarifyPendingItems(liveClarifyMessage() || latestClarify());
     const index = clarifyWizard.step - 1;
-    if (clarifyDraftValue(index) && clarifyWizard.step < pending.length) {
+    if (clarifyDraftReady(index) && clarifyWizard.step < pending.length) {
       clarifyWizard.step += 1;
       clarifyWizard.ending = false;
       renderChat();
@@ -1924,11 +1924,11 @@ function onChatClick(ev) {
     if (input && t !== input && !busy) input.focus();
     return;
   }
-  const optionEl = t.closest("[data-clarify-option]");
+    const optionEl = t.closest("[data-clarify-option]");
   if (optionEl) {
     const index = String(optionEl.getAttribute("data-clarify-index") ?? "").trim();
-    const oid = String(optionEl.getAttribute("data-clarify-option") || "").trim();
-    if (index !== "" && oid) {
+    const oid = optionEl.getAttribute("data-clarify-option");
+    if (index && oid !== null) {
       clarifyWizard.drafts[index] = { kind: "chip", value: oid };
       clarifyWizard.ending = false;
       renderChat();
@@ -2019,9 +2019,8 @@ function ensureClarifyWizard(clar) {
 
 function optionLabelFor(row, value) {
   const chosen = String(value == null ? "" : value).trim();
-  if (!chosen) return "";
   const options = (row && row.options) || [];
-  const hit = options.find((opt) => opt && String(opt.id || "") === chosen);
+  const hit = options.find((opt) => opt && String(opt.id == null ? "" : opt.id) === chosen);
   return hit ? String(hit.label || chosen) : chosen;
 }
 
@@ -2033,15 +2032,15 @@ function sealLocalClarify(answer, label, status, answers) {
   if (rows.length) {
     payload.answers = rows;
     if (rows.length === 1) {
-      const text = String(rows[0].answer || "").trim();
+      const text = String(rows[0].answer == null ? "" : rows[0].answer);
       const shown = String(rows[0].answer_label || "").trim();
-      if (text) payload.answer = text;
+      payload.answer = text;
       if (shown) payload.answer_label = shown;
     }
   } else {
-    const text = String(answer || "").trim();
+    const text = String(answer == null ? "" : answer);
     const shown = String(label || "").trim();
-    if (text) payload.answer = text;
+    payload.answer = text;
     if (shown) payload.answer_label = shown;
   }
   payload.status = status || "answered";
@@ -2051,13 +2050,21 @@ function sealLocalClarify(answer, label, status, answers) {
 
 function clarifyDraftValue(index) {
   const draft = clarifyWizard.drafts[String(index)];
-  if (!draft) return "";
+  if (!draft) return null;
+  if (draft.kind === "chip") return draft.value == null ? "" : draft.value;
   return String(draft.value || "").trim();
+}
+
+function clarifyDraftReady(index) {
+  const draft = clarifyWizard.drafts[String(index)];
+  if (!draft) return false;
+  if (draft.kind === "chip") return true;
+  return String(draft.value || "").trim() !== "";
 }
 
 function clarifyAllDraftsReady(pending) {
   if (!pending.length) return false;
-  return pending.every((item, index) => Boolean(clarifyDraftValue(index)));
+  return pending.every((item, index) => clarifyDraftReady(index));
 }
 
 function submitClarification() {
@@ -2067,7 +2074,6 @@ function submitClarification() {
   const pending = clarifyPendingItems(clar);
   if (!clarifyAllDraftsReady(pending)) return;
   const answers = pending.map((item, index) => clarifyDraftValue(index));
-  if (answers.some((value) => !value)) return;
   const receipt = pending.map((item, index) => {
     const row = item && typeof item === "object" ? item : {};
     const value = answers[index];
@@ -2093,7 +2099,7 @@ function syncClarifyWizardControls() {
   const n = pending.length || 1;
   const step = clarifyWizard.step;
   const index = step - 1;
-  const hasDraft = Boolean(clarifyDraftValue(index));
+  const hasDraft = clarifyDraftReady(index);
   const allReady = clarifyAllDraftsReady(pending);
   const prev = $("btn-clarify-prev");
   const next = $("btn-clarify-next");
@@ -3691,20 +3697,19 @@ function renderClarifyStepOptions(row, index, lock) {
   const raw = (row && row.options) || [];
   const key = String(index);
   const draft = clarifyWizard.drafts[key];
-  const chipSelected = draft && draft.kind === "chip" ? String(draft.value || "") : "";
   const openSelected = draft && draft.kind === "open";
   const openValue = openSelected ? String(draft.value || "") : "";
   const items = [];
   raw.forEach((item) => {
     if (!item || typeof item !== "object") return;
-    const id = String(item.id || item.label || "").trim();
-    const label = String(item.label || item.id || "").trim();
-    if (!id) return;
-    items.push({ id, label });
+    const id = String(item.id == null ? "" : item.id);
+    const label = String(item.label == null ? "" : item.label).trim();
+    if (!id && !label) return;
+    items.push({ id, label: label || id });
   });
   const rows = items
     .map((item, index) => {
-      const active = chipSelected && chipSelected === item.id ? " selected" : "";
+      const active = draft && draft.kind === "chip" && String(draft.value == null ? "" : draft.value) === item.id ? " selected" : "";
       return `<button type="button" class="clarify-option${active}" data-clarify-option="${escapeAttr(item.id)}" data-clarify-index="${escapeHtml(key)}" ${lock}><span class="clarify-letter">${clarifyLetter(index)}</span><span class="clarify-option-label">${escapeHtml(item.label)}</span></button>`;
     })
     .join("");
@@ -3760,7 +3765,7 @@ function renderClarification() {
   clarifyWizard.step = step;
   const row = pendingItems[step - 1] || null;
   const index = step - 1;
-  const hasDraft = Boolean(clarifyDraftValue(index));
+  const hasDraft = clarifyDraftReady(index);
   const allReady = clarifyAllDraftsReady(pendingItems);
   const lock = busy ? "disabled" : "";
   const prevDisabled = busy || n <= 1 || step <= 1 ? "disabled" : "";

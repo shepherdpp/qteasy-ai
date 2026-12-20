@@ -17,6 +17,7 @@ from qteasy_ai.skills.data_history import build_data_history_skill
 from qteasy_ai.skills.data_reference import build_data_reference_skill
 from qteasy_ai.skills.data_static import build_data_static_skill
 from qteasy_ai.slot_graph import (
+    _assemble_clarify_input,
     _card_prompt,
     _fill_prompt,
     _options_for,
@@ -160,8 +161,17 @@ class TestAi04CommitValues(unittest.TestCase):
         company_reason = _reject_reason(slot, "贵州茅台")
         subset_reason = _reject_reason(subset, "pe")
         extra = _spec_extras(shown)
-        card = _card_prompt("看行情", [], {}, {"htype_names": "贵州茅台"}, [slot])
-        contract = [line for line in card.splitlines() if line.startswith("contract=")]
+        packet = _assemble_clarify_input(
+            {"accepted": {}, "withheld": {}, "rejected": {"htype_names": "贵州茅台"}},
+            [slot],
+            "看行情",
+            [],
+            "",
+            "",
+            "",
+        )
+        card = _card_prompt(packet)
+        contract = [line for line in card.splitlines() if line.startswith("legal ids=")]
         fill = _fill_prompt(None, [slot], "看收盘")
         options = [item.get("id") for item in _options_for("htype_names", slot)]
         code = code_spec(required=True)
@@ -206,7 +216,7 @@ class TestAi04CommitValues(unittest.TestCase):
         self.assertIn("not the full catalog", card)
         self.assertIn("not the full catalog", fill)
         self.assertTrue(contract)
-        self.assertTrue(all(line == "contract=" for line in contract))
+        self.assertTrue(all(line == "legal ids=" for line in contract))
         self.assertNotIn("enum=", card)
         self.assertEqual(options, list(kline))
         self.assertEqual(declared, [])

@@ -23,6 +23,7 @@ from qteasy_ai.planner import Planner
 from qteasy_ai.provider import FakeLLMProvider
 from qteasy_ai.session import ConversationState
 from qteasy_ai.slot_graph import (
+    _assemble_clarify_input,
     _card_prompt,
     _fill_cycle,
     _fill_graph,
@@ -142,15 +143,16 @@ class TestAi04FillCard(unittest.TestCase):
         self.assertIn("000651.SZ", prompts[0])
         self.assertIn("工商银行", prompts[0])
         self.assertIn("格力电器", prompts[0])
-        string_card = _card_prompt(
+        string_packet = _assemble_clarify_input(
+            {"accepted": {}, "withheld": {"shares": "601398.SH"}, "rejected": {}},
+            [{"name": "shares", **code_spec(required=True)}],
             "看行情",
             [],
-            {},
-            {},
-            [{"name": "shares", **code_spec(required=True)}],
-            outline="",
-            withheld={"shares": "601398.SH"},
+            "",
+            "",
+            "",
         )
+        string_card = _card_prompt(string_packet)
         print(" string suggestion:", [line for line in string_card.splitlines() if "601398" in line])
         self.assertIn("601398.SH", string_card)
         self.assertNotIn("mention=", string_card)
