@@ -21,7 +21,6 @@ from qteasy_ai.provider import FakeLLMProvider
 from qteasy_ai.slot_graph import _fill_graph, _fill_prompt, kernel_window
 
 
-_MISSING = "缺值"
 _CARD_NAMES = (
     "htype_names",
     "shares",
@@ -179,7 +178,7 @@ class TestSlotIntersection(unittest.TestCase):
         self.assertEqual(_codes(kline.get("shares")), ["600519.SH", "000858.SZ"])
 
     def test_role_without_a_code_clarifies_only_benchmark(self) -> None:
-        """点到基准但值为空，只澄清这一格。句中的角色词本身不再点到。"""
+        """点到基准且交空。空是合法值，不出缺值卡。句中的角色词本身不再点到。"""
 
         print("\n[TestSlotIntersection] 点到基准但值为空")
         _planner, _steps, _extras, _kline, portfolio, names, reasons = self._fill(
@@ -192,9 +191,10 @@ class TestSlotIntersection(unittest.TestCase):
             },
         )
         print(" reason:", reasons.get("benchmark"), "pending:", names)
-        self.assertEqual(names, ["benchmark"])
-        self.assertEqual(reasons.get("benchmark"), _MISSING)
-        self.assertNotIn("benchmark", portfolio)
+        print(" portfolio benchmark:", portfolio.get("benchmark"))
+        self.assertNotIn("benchmark", names)
+        self.assertNotIn("benchmark", reasons)
+        self.assertIn(portfolio.get("benchmark"), (None, "", []))
         self.assertNotIn("benchmark_output", names)
 
     def test_protocol_frequency_is_not_a_mention(self) -> None:
@@ -345,7 +345,7 @@ class TestSlotIntersection(unittest.TestCase):
         self.assertIn("000300.SH", _codes(kline.get("shares")))
 
     def test_undecided_benchmark_clarifies_and_keeps_the_holding(self) -> None:
-        """基准行点到但值为空。只澄清基准，沪深300 仍是持有。"""
+        """基准行点到但值为空。空是合法值，沪深300 仍是持有。"""
 
         print("\n[TestSlotIntersection] 基准还没定")
         sentence = "基准还没定，先看 600519 和 沪深300"
@@ -359,9 +359,10 @@ class TestSlotIntersection(unittest.TestCase):
             },
         )
         print(" reason:", reasons.get("benchmark"), "pending:", names, "shares:", _codes(kline.get("shares")))
-        self.assertEqual(names, ["benchmark"])
-        self.assertEqual(reasons.get("benchmark"), _MISSING)
-        self.assertNotIn("benchmark", portfolio)
+        print(" portfolio benchmark:", portfolio.get("benchmark"))
+        self.assertNotIn("benchmark", names)
+        self.assertNotIn("benchmark", reasons)
+        self.assertIn(portfolio.get("benchmark"), (None, "", []))
         self.assertIn("000300.SH", _codes(kline.get("shares")))
         self.assertIn("600519.SH", _codes(kline.get("shares")))
 

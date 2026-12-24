@@ -1198,6 +1198,7 @@ def _judge_slots(
     点到了、值非空、而且形状已经通过之后，标记是 confirmed 才写入，来源 user。
     其余合法值放进 withheld，不写入，也不放进 rejected。
     没点到又有缺省声明的格子在这一次收下，来源是 default。
+    点到且交空时按三态和打开条件判定：选填可留空且未打开则接受空值。
     """
 
     accepted: Dict[str, Dict[str, Any]] = {}
@@ -1217,6 +1218,17 @@ def _judge_slots(
         if name in mentioned:
             raw = candidates.get(name)
             if raw in (None, "", []):
+                if (
+                    _presence_text(slot) == "optional, may stay empty"
+                    and not _metric_opened(slot, steps, candidates)
+                ):
+                    empty = raw
+                    if slot.get("element") and raw in (None, ""):
+                        empty = []
+                    elif raw is None:
+                        empty = ""
+                    accepted[name] = {"value": empty, "source": "user"}
+                    continue
                 rejected[name] = missing
                 continue
             if quotes is not None:
@@ -1245,13 +1257,7 @@ def _judge_slots(
                 if checked in (None, "", []):
                     rejected[name] = _reject_reason(slot, current)
                 continue
-        metric_open = (
-            name == "metric"
-            and (
-                _must_ask(slot, steps)
-                or (candidates or {}).get("threshold") not in (None, "", [])
-            )
-        )
+        metric_open = _metric_opened(slot, steps, candidates)
         if metric_open or slot.get("required"):
             offered = candidates.get(name)
             if offered not in (None, "", []):
@@ -2284,6 +2290,7 @@ def _card_prompt(packet: Mapping[str, Any]) -> str:
         lines.append(f"format={slot.get('format') or ''}")
         lines.append(f"constraint={slot.get('constraint') or ''}")
         lines.append(f"example={slot.get('example') or ''}")
+        lines.append(f"presence={_presence_text(slot)}")
         examples = [str(item) for item in (slot.get("dtype_examples") or [])]
         subset_name = str(slot.get("dtype_subset") or "").strip()
         if examples and not subset_name:
@@ -2306,6 +2313,10 @@ def _card_prompt(packet: Mapping[str, Any]) -> str:
             "An option is for the user to click. It is not a slot value.",
             "Do not preselect an option. Do not choose for the user.",
             "Always keep the free-text open input.",
+            (
+                "When presence is optional, may stay empty, the legal choices include leaving the slot empty. "
+                'Offer that choice with option id "".'
+            ),
             "",
             "User context.",
             f"Language: {language}",
@@ -3033,6 +3044,26 @@ def _must_ask(slot: Dict[str, Any], steps: Sequence[Any]) -> bool:
     return False
 
 
+def _metric_opened(
+    slot: Mapping[str, Any],
+    steps: Sequence[Any],
+    candidates: Optional[Mapping[str, Any]] = None,
+) -> bool:
+    """质检打开：未填的 metric，且步骤或本轮候选里已有非空 threshold。
+
+    其它槽即使同圈交出阈值也不打开。已经填上的 metric 不再打开。
+    ``_must_ask`` 仍只读步骤上的阈值。
+    """
+
+    if str(slot.get("name") or "") != "metric":
+        return False
+    if slot.get("filled"):
+        return False
+    if _must_ask(dict(slot), steps):
+        return True
+    return (candidates or {}).get("threshold") not in (None, "", [])
+
+
 def _literal_slot_default(slot: Dict[str, Any]) -> Any:
     """槽上声明的字面缺省。不读技能名。
 
@@ -3616,6 +3647,14 @@ def _fill_prompt(
             "- The number of weights matches the number of holdings after the benchmark code is not counted as a holding.",
             "- Two history columns do not share one name.",
             "- A list that mixes stocks and indexes allows only an empty asset_type.",
+            "",
+            "Empty values follow presence. They are not values to invent:",
+            "- required: a mentioned empty value is missing.",
+            "- optional, default declared: a mentioned empty value is missing. Do not write the default for that mention.",
+            "- optional, may stay empty: a mentioned empty value is legal. Submit empty. Do not treat empty as missing.",
+            "An accepted empty value does not wait for confirmation.",
+            "When a fill-card answer is empty and the slot may stay empty, submit that slot as mentioned and empty.",
+            "When metric is already opened by a threshold, including a threshold submitted in this same turn, a mentioned empty metric is still missing.",
             "",
             "User facts.",
             "Task sentence is this turn. Fill card is every stored round.",
@@ -5676,7 +5715,7 @@ def _element_complete(slot: Dict[str, Any], value: Any) -> bool:
     items = _as_item_list(value)
     minimum = int(slot.get("min_count") or 0)
     if not items:
-        return False
+        return not bool(slot.get("required"))
     if any(str(item.get("status") or "") != "confirmed" for item in items):
         return False
     return len(items) >= minimum

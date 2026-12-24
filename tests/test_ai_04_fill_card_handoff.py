@@ -408,11 +408,19 @@ class TestFillCardHandoff(unittest.TestCase):
             prompt = (_card_prompts(assistant.planner.provider) or [""])[0]
             inspection = _slice_between(prompt, "Inspection.", "Slot contract.")
             accepted = _slice_between(prompt, "Accepted slots.", "Outline:")
+            contract = _slice_between(prompt, "Slot contract.", "User context.")
             print(" inspection:\n", inspection)
             print(" accepted:\n", accepted)
+            print(" contract:\n", contract)
             self.assertIn(_MIXED_REASON, inspection)
             self.assertIn("000001.SZ", accepted)
             self.assertIn("000300.SH", accepted)
+            self.assertIn("presence=optional, may stay empty", contract)
+            self.assertIn(
+                "When presence is optional, may stay empty, the legal choices include leaving the slot empty. "
+                "Offer that choice with option id \"\".",
+                prompt,
+            )
             for rule in _QC_RULES:
                 self.assertNotIn(rule, prompt)
 

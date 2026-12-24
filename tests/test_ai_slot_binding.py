@@ -270,11 +270,11 @@ class TestSlotMention(unittest.TestCase):
         self.assertNotEqual(portfolio.get("mode"), "equal")
 
     def test_benchmark_without_a_code_clarifies_only_that_slot(self) -> None:
-        """点到基准但没有代码，只澄清基准，不走空缺省。"""
+        """点到基准且交空。选填可留空接受空值，不走缺省，也不出这张缺值卡。"""
 
-        print("\n[TestSlotMention] 基准没有代码只问这一格")
+        print("\n[TestSlotMention] 基准点到且交空被接受")
         sentence = "600519 和 000858 做一条等权组合，基准"
-        _planner, extras = self._fill(
+        planner, extras = self._fill(
             sentence,
             {
                 "slots": [
@@ -290,10 +290,17 @@ class TestSlotMention(unittest.TestCase):
             },
         )
         names = _pending_names(extras)
+        record = {
+            str(item.get("name")): item
+            for item in (getattr(planner, "_fill_record", {}) or {}).get("slots") or []
+            if isinstance(item, dict)
+        }
         print(" names:", names)
-        self.assertIn("benchmark", names)
+        print(" record benchmark:", record.get("benchmark"))
+        self.assertNotIn("benchmark", names)
         self.assertNotIn("benchmark_output", names)
-        self.assertNotIn("benchmark", _snapshot(extras, "qt.ai.hp.portfolio"))
+        self.assertEqual((record.get("benchmark") or {}).get("value"), "")
+        self.assertEqual((record.get("benchmark") or {}).get("source"), "user")
 
     def test_written_dates_and_frequency_come_from_the_sentence(self) -> None:
         """句中已经写出的日期和频率由填槽写入，不退回内核窗口。"""

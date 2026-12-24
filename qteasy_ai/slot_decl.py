@@ -48,7 +48,8 @@ def finalize_clarification_for_emit(blob: Dict[str, Any]) -> Dict[str, Any]:
     """出卡规范化：全量 pending、step 字段、每步 options≤5、去掉顶层 options。
 
     不把 pending 收成一项。正文不写 ``X of N``。截断 options 时在该步
-    ``hint`` 追加开放输入提示。供规划器组装 ``assumptions.clarification``。
+    ``hint`` 追加开放输入提示。超过 5 个且已有空串 id 时留住这一项，其余按原顺序补到总数 5。
+    没有空串 id 时仍只留前 5 个。``EMPTY`` 不当成空串。供规划器组装 ``assumptions.clarification``。
 
     Parameters
     ----------
@@ -75,7 +76,19 @@ def finalize_clarification_for_emit(blob: Dict[str, Any]) -> Dict[str, Any]:
                 if isinstance(opt, dict) and (opt.get("id") is not None or opt.get("label") is not None):
                     cleaned.append(dict(opt))
             truncated = len(cleaned) > _MAX_CLARIFY_OPTIONS
-            cleaned = cleaned[:_MAX_CLARIFY_OPTIONS]
+            if truncated:
+                empty_opts = [opt for opt in cleaned if opt.get("id") == ""]
+                if empty_opts:
+                    kept: List[Dict[str, Any]] = [empty_opts[0]]
+                    for opt in cleaned:
+                        if opt.get("id") == "":
+                            continue
+                        if len(kept) >= _MAX_CLARIFY_OPTIONS:
+                            break
+                        kept.append(opt)
+                    cleaned = kept
+                else:
+                    cleaned = cleaned[:_MAX_CLARIFY_OPTIONS]
             if cleaned:
                 row["options"] = cleaned
             else:

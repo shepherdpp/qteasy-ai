@@ -362,6 +362,29 @@ class TestFillCrossSlot(unittest.TestCase):
         self.assertNotIn("asset_type", pending_report["rejected"])
         self.assertEqual(pending_report["accepted"]["asset_type"]["value"], "E")
 
+    def test_mentioned_empty_asset_type_is_accepted_on_mixed_list(self) -> None:
+        """混合持有上点到且交空的资产类型。空是合法值，混合规则放过。"""
+
+        print("\n[TestFillCrossSlot] 点到且交空的资产类型被接受")
+        holdings = "000001.SZ,000300.SH"
+        found = self._cycle(
+            [_KLINE],
+            [
+                _row("shares", holdings),
+                _row("asset_type", "", quote=""),
+            ],
+            "股票和指数，资产类型留空",
+        )
+        report = found["report"]
+        print(" accepted asset:", report["accepted"].get("asset_type"))
+        print(" rejected asset:", report["rejected"].get("asset_type"))
+        print(" accepted shares:", _codes((report["accepted"].get("shares") or {}).get("value")))
+        self.assertIn("asset_type", report["accepted"])
+        self.assertEqual((report["accepted"].get("asset_type") or {}).get("value"), "")
+        self.assertEqual((report["accepted"].get("asset_type") or {}).get("source"), "user")
+        self.assertNotIn("asset_type", report["rejected"])
+        self.assertEqual(_codes(report["accepted"]["shares"]["value"]), ["000001.SZ", "000300.SH"])
+
     def test_leftover_asset_type_is_rejected_when_unmentioned(self) -> None:
         """步骤上已有 E。本轮只交混合持有。报告拒绝资产类型，写入后不再留着 E。"""
 
